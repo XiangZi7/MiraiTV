@@ -67,6 +67,8 @@ export default defineNuxtConfig({
   css: ['~/assets/css/main.css'],
 
   vite: {
+    // Keep the patched capture implementation out of Vite dependency caching.
+    optimizeDeps: { exclude: ['html2canvas-pro'] },
     plugins: [tailwindcss()],
   },
 

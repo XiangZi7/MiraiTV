@@ -43,6 +43,18 @@ function ready(instance: SwiperInstance) {
 }
 function changed(instance: SwiperInstance) {
   state.activeIndex = instance.realIndex
+  void nextTick(() => notifyBackdrop(instance, false))
+}
+function notifyBackdrop(instance: SwiperInstance, settled = true) {
+  instance.el.dispatchEvent(
+    new CustomEvent('stillframe:backdrop-change', {
+      bubbles: true,
+      detail: { settled, duration: Number(instance.params.speed) || 0 },
+    })
+  )
+}
+function settled(instance: SwiperInstance) {
+  void nextTick(() => notifyBackdrop(instance))
 }
 function go(direction: 'previous' | 'next') {
   if (!carousel || carousel.destroyed) return
@@ -85,6 +97,7 @@ onBeforeUnmount(() => {
     }"
     @swiper="ready"
     @real-index-change="changed"
+    @slide-change-transition-end="settled"
   >
     <SwiperSlide
       v-for="(media, index) in slides"

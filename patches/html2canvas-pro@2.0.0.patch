@@ -1,0 +1,199 @@
+diff --git a/dist/html2canvas-pro.esm.js b/dist/html2canvas-pro.esm.js
+index bcb0db21a6ea017b59927b79228ecd6a4d17b0ce..f1bb0a283b3411debe56c84fe8655d825f667340 100644
+--- a/dist/html2canvas-pro.esm.js
++++ b/dist/html2canvas-pro.esm.js
+@@ -6335,7 +6335,7 @@ class DocumentCloner {
+         /* Chrome doesn't detect relative background-images assigned in inline <style> sheets when fetched through getComputedStyle
+          if window url is about:blank, we can assign the url to current by writing onto the document
+          */
+-        const iframeLoad = iframeLoader(iframe).then(async () => {
++        const iframeLoad = iframeLoader(iframe, this.options.imageTimeout).then(async () => {
+             this.scrolledElements.forEach(restoreNodeScroll);
+             if (cloneWindow) {
+                 cloneWindow.scrollTo(windowSize.left, windowSize.top);
+@@ -6350,13 +6350,21 @@ class DocumentCloner {
+             if (typeof referenceElement === 'undefined') {
+                 throw new Error(`Error finding the ${this.referenceElement.nodeName} in the cloned document`);
+             }
+-            if (documentClone.fonts && documentClone.fonts.ready) {
+-                await documentClone.fonts.ready;
+-            }
+-            if (/(AppleWebKit)/g.test(navigator.userAgent)) {
+-                await imagesReady(documentClone);
+-            }
+-            if (typeof onclone === 'function') {
++            const resources = Promise.all([
++                    documentClone.fonts?.ready,
++                    /AppleWebKit/.test(navigator.userAgent) ? imagesReady(documentClone) : Promise.resolve()
++                ]);
++                if (this.options.imageTimeout > 0) {
++                    let resourceTimer;
++                    await Promise.race([
++                        resources,
++                        new Promise(resolve => { resourceTimer = setTimeout(resolve, this.options.imageTimeout); })
++                    ]);
++                    clearTimeout(resourceTimer);
++                } else {
++                    await resources;
++                }
++                if (typeof onclone === 'function') {
+                 return Promise.resolve()
+                     .then(() => onclone(documentClone, referenceElement))
+                     .then(() => iframe);
+@@ -6885,25 +6893,39 @@ const imageReady = (img) => {
+ const imagesReady = (document) => {
+     return Promise.all([].slice.call(document.images, 0).map(imageReady));
+ };
+-const iframeLoader = (iframe) => {
+-    return new Promise((resolve, reject) => {
+-        const cloneWindow = iframe.contentWindow;
+-        if (!cloneWindow) {
+-            return reject(`No window assigned for iframe`);
+-        }
+-        const documentClone = cloneWindow.document;
+-        cloneWindow.onload = iframe.onload = () => {
+-            cloneWindow.onload = iframe.onload = null;
+-            const interval = setInterval(() => {
+-                if (documentClone.body.childNodes.length > 0 && documentClone.readyState === 'complete') {
+-                    clearInterval(interval);
+-                    resolve(iframe);
+-                }
+-            }, 50);
+-        };
+-    });
+-};
+-const ignoredStyleProperties = [
++const iframeLoader = (iframe, timeoutMs = 15000) => {
++        return new Promise((resolve, reject) => {
++            const cloneWindow = iframe.contentWindow;
++            if (!cloneWindow) {
++                reject(new Error('No window assigned for iframe'));
++                return;
++            }
++            const documentClone = cloneWindow.document;
++            let interval;
++            let timer;
++            const finish = () => {
++                if (!documentClone.body || !documentClone.body.childNodes.length) return false;
++                clearTimeout(timer);
++                clearInterval(interval);
++                cloneWindow.onload = iframe.onload = null;
++                resolve(iframe);
++                return true;
++            };
++            cloneWindow.onload = iframe.onload = () => {
++                cloneWindow.onload = iframe.onload = null;
++                interval = setInterval(() => {
++                    if (documentClone.readyState === 'complete') finish();
++                }, 50);
++            };
++            // Remote posters can keep the clone load event pending indefinitely.
++            // Apply the same image budget used by the renderer to this phase too.
++            if (timeoutMs > 0) timer = setTimeout(() => {
++                cloneWindow.stop();
++                if (!finish()) reject(new Error('Timed out loading cloned document'));
++            }, timeoutMs);
++        });
++    };
++    const ignoredStyleProperties = [
+     'all', // #2476
+     'd', // #2483
+     'content' // Safari shows pseudoelements if content is set
+@@ -10450,6 +10472,7 @@ const renderElement = async (element, opts, config) => {
+     const cloneOptions = {
+         allowTaint: opts.allowTaint ?? false,
+         onclone: opts.onclone,
++        imageTimeout: opts.imageTimeout ?? 15000,
+         ignoreElements: opts.ignoreElements,
+         iframeContainer: opts.iframeContainer,
+         inlineImages: foreignObjectRendering,
+diff --git a/dist/html2canvas-pro.js b/dist/html2canvas-pro.js
+index 8a364514bc05f04a9f4feddb8c2e050814b35e08..d85de78266e9dc9219de432048a1cf938b96fbff 100644
+--- a/dist/html2canvas-pro.js
++++ b/dist/html2canvas-pro.js
+@@ -6341,7 +6341,7 @@
+             /* Chrome doesn't detect relative background-images assigned in inline <style> sheets when fetched through getComputedStyle
+              if window url is about:blank, we can assign the url to current by writing onto the document
+              */
+-            const iframeLoad = iframeLoader(iframe).then(async () => {
++            const iframeLoad = iframeLoader(iframe, this.options.imageTimeout).then(async () => {
+                 this.scrolledElements.forEach(restoreNodeScroll);
+                 if (cloneWindow) {
+                     cloneWindow.scrollTo(windowSize.left, windowSize.top);
+@@ -6356,11 +6356,19 @@
+                 if (typeof referenceElement === 'undefined') {
+                     throw new Error(`Error finding the ${this.referenceElement.nodeName} in the cloned document`);
+                 }
+-                if (documentClone.fonts && documentClone.fonts.ready) {
+-                    await documentClone.fonts.ready;
+-                }
+-                if (/(AppleWebKit)/g.test(navigator.userAgent)) {
+-                    await imagesReady(documentClone);
++                const resources = Promise.all([
++                    documentClone.fonts?.ready,
++                    /AppleWebKit/.test(navigator.userAgent) ? imagesReady(documentClone) : Promise.resolve()
++                ]);
++                if (this.options.imageTimeout > 0) {
++                    let resourceTimer;
++                    await Promise.race([
++                        resources,
++                        new Promise(resolve => { resourceTimer = setTimeout(resolve, this.options.imageTimeout); })
++                    ]);
++                    clearTimeout(resourceTimer);
++                } else {
++                    await resources;
+                 }
+                 if (typeof onclone === 'function') {
+                     return Promise.resolve()
+@@ -6891,22 +6899,36 @@
+     const imagesReady = (document) => {
+         return Promise.all([].slice.call(document.images, 0).map(imageReady));
+     };
+-    const iframeLoader = (iframe) => {
++    const iframeLoader = (iframe, timeoutMs = 15000) => {
+         return new Promise((resolve, reject) => {
+             const cloneWindow = iframe.contentWindow;
+             if (!cloneWindow) {
+-                return reject(`No window assigned for iframe`);
++                reject(new Error('No window assigned for iframe'));
++                return;
+             }
+             const documentClone = cloneWindow.document;
++            let interval;
++            let timer;
++            const finish = () => {
++                if (!documentClone.body || !documentClone.body.childNodes.length) return false;
++                clearTimeout(timer);
++                clearInterval(interval);
++                cloneWindow.onload = iframe.onload = null;
++                resolve(iframe);
++                return true;
++            };
+             cloneWindow.onload = iframe.onload = () => {
+                 cloneWindow.onload = iframe.onload = null;
+-                const interval = setInterval(() => {
+-                    if (documentClone.body.childNodes.length > 0 && documentClone.readyState === 'complete') {
+-                        clearInterval(interval);
+-                        resolve(iframe);
+-                    }
++                interval = setInterval(() => {
++                    if (documentClone.readyState === 'complete') finish();
+                 }, 50);
+             };
++            // Remote posters can keep the clone load event pending indefinitely.
++            // Apply the same image budget used by the renderer to this phase too.
++            if (timeoutMs > 0) timer = setTimeout(() => {
++                cloneWindow.stop();
++                if (!finish()) reject(new Error('Timed out loading cloned document'));
++            }, timeoutMs);
+         });
+     };
+     const ignoredStyleProperties = [
+@@ -10456,6 +10478,7 @@
+         const cloneOptions = {
+             allowTaint: opts.allowTaint ?? false,
+             onclone: opts.onclone,
++        imageTimeout: opts.imageTimeout ?? 15000,
+             ignoreElements: opts.ignoreElements,
+             iframeContainer: opts.iframeContainer,
+             inlineImages: foreignObjectRendering,

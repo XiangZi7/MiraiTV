@@ -32,7 +32,7 @@ defineProps<{ apps: PromotedApp[] }>()
           >
             <img
               v-if="app.iconUrl"
-              :src="app.iconUrl"
+              :src="promotionIconUrl(app.iconUrl)"
               alt=""
               loading="lazy"
               decoding="async"

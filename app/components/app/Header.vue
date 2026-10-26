@@ -40,7 +40,7 @@ function submitSearch(value: string) {
     <div
       class="header-shell glass-surface glass-refract mx-auto flex h-14 max-w-[85rem] items-center gap-2 rounded-full px-4 sm:h-16 sm:gap-5 sm:px-6 lg:gap-10"
     >
-      <UiLogo />
+      <UiLogo class="header-brand h-10 rounded-full px-2.5" />
 
       <!-- 主导航 -->
       <nav
@@ -100,8 +100,39 @@ function submitSearch(value: string) {
 <style scoped>
 .header-shell {
   transition: border-color 200ms;
+  --glass-border: rgb(255 255 255 / 65%);
+  --glass-shadow: 0 8px 24px rgb(37 55 86 / 14%);
+  box-shadow: var(--glass-shadow);
 }
 .is-scrolled .header-shell {
   border-color: rgb(255 255 255 / 42%);
+}
+.header-brand,
+.header-shell :deep(button[aria-label='观看记录']),
+.header-shell :deep(button[aria-label='登录']),
+.header-shell :deep(button[aria-label='账号菜单']),
+.header-shell :deep(a[aria-label='我的收藏']),
+.header-shell :deep(a[aria-label='搜索']) {
+  background: rgb(255 255 255 / 88%);
+  box-shadow:
+    inset 0 0 0 1px rgb(128 149 179 / 14%),
+    0 2px 8px rgb(37 55 86 / 5%);
+}
+.header-shell :deep(button[aria-label='观看记录']),
+.header-shell :deep(button[aria-label='登录']),
+.header-shell :deep(button[aria-label='账号菜单']),
+.header-shell :deep(a[aria-label='我的收藏']),
+.header-shell :deep(a[aria-label='搜索']) {
+  width: 40px;
+  height: 40px;
+  flex-shrink: 0;
+}
+.header-brand:hover,
+.header-shell :deep(button[aria-label='观看记录']:hover),
+.header-shell :deep(button[aria-label='登录']:hover),
+.header-shell :deep(button[aria-label='账号菜单']:hover),
+.header-shell :deep(a[aria-label='我的收藏']:hover),
+.header-shell :deep(a[aria-label='搜索']:hover) {
+  background: rgb(255 255 255 / 98%);
 }
 </style>

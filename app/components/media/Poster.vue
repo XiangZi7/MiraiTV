@@ -247,7 +247,7 @@ const rootClass = computed(() =>
       class="absolute inset-0 flex items-center justify-center bg-black/35 opacity-0 transition-opacity duration-300 ease-out-soft group-hover/poster:opacity-100"
     >
       <span
-        class="glass-surface glass-on-image flex size-11 items-center justify-center rounded-full"
+        class="flex size-11 items-center justify-center rounded-full border border-white/70 bg-black/65 text-white shadow-md"
       >
         <Icon
           name="lucide:play"

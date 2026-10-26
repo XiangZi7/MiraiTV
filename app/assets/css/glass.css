@@ -1,9 +1,8 @@
-/* Hyalite optics with a light-theme finish. The lens is a sibling of the
-   content, so nested controls do not sample a translucent backdrop root. */
+/* StillFrame optics with an accessible DOM foreground and CSS fallback. */
 @layer components {
   .glass-surface {
     /* Custom properties inherit: an unattached child must never use its parent's map. */
-    --hyalite-010: none;
+    --glass-backdrop: none;
     --glass-tint: rgb(255 255 255 / 10%);
     --glass-border: rgb(255 255 255 / 48%);
     --glass-shadow: 0 8px 24px rgb(37 55 86 / 10%);
@@ -22,8 +21,10 @@
 
   /* A small, explicit set of focal surfaces gets live refraction. No blanket
      backdrop blur on cards: it creates a compositor surface per list item. */
-  .glass-refract {
-    --hyalite-010: blur(0.5px);
+  .glass-refract,
+  .glass-indicator,
+  .glass-popover {
+    --glass-backdrop: blur(12px) saturate(1.12);
   }
 
   .glass-surface::before {
@@ -35,15 +36,40 @@
     border-radius: inherit;
     pointer-events: none;
     background: var(--glass-tint);
-    -webkit-backdrop-filter: var(--hyalite-010, none);
-    backdrop-filter: var(--hyalite-010, none);
+    -webkit-backdrop-filter: var(--glass-backdrop, none);
+    backdrop-filter: var(--glass-backdrop, none);
+  }
+
+  [data-stillframe-canvas] {
+    display: none;
+    position: absolute;
+    inset: -1px;
+    width: calc(100% + 2px);
+    height: calc(100% + 2px);
+    z-index: -1;
+    border-radius: inherit;
+    pointer-events: none;
+  }
+
+  .glass-surface[data-stillframe-ready] > [data-stillframe-canvas] {
+    display: block;
+  }
+
+  .glass-surface[data-stillframe-ready]::before {
+    background: transparent;
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+
+  .glass-popover[data-stillframe-ready] {
+    background: transparent;
   }
 
   /* Replaced form controls cannot render ::before. They have no glass children. */
   :is(input, textarea).glass-surface {
     background: var(--glass-tint);
-    -webkit-backdrop-filter: var(--hyalite-010, none);
-    backdrop-filter: var(--hyalite-010, none);
+    -webkit-backdrop-filter: var(--glass-backdrop, none);
+    backdrop-filter: var(--glass-backdrop, none);
   }
 
   .glass-surface .glass-surface,
@@ -93,7 +119,7 @@
 
   .glass-selected {
     color: var(--color-brand);
-    background: rgb(255 255 255 / 16%);
+    background: transparent;
     box-shadow: inset 0 0.5px 0 rgb(255 255 255 / 42%);
   }
 
@@ -114,6 +140,12 @@
 }
 
 @media (prefers-reduced-transparency: reduce) {
+  [data-stillframe-canvas] {
+    display: none !important;
+  }
+  .glass-popover[data-stillframe-ready] {
+    background: var(--color-surface-1, #f3f5fa);
+  }
   .glass-surface::before,
   :is(input, textarea).glass-surface {
     background: var(--color-surface-1, #f3f5fa);
@@ -125,5 +157,43 @@
   }
   .glass-on-image::before {
     background: #18263a;
+  }
+}
+
+/* Native compositor input stays live across scrolling, image loads and fades. */
+@layer components {
+  .glass-surface[data-stillframe-native] {
+    -webkit-backdrop-filter: var(--stillframe-native-filter);
+    backdrop-filter: var(--stillframe-native-filter);
+  }
+  .glass-surface[data-stillframe-native]::before {
+    background: transparent;
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+  .glass-indicator[data-stillframe-native]::before {
+    background: var(--glass-tint, rgb(255 255 255 / 88%));
+  }
+  .glass-popover[data-stillframe-native]::before {
+    content: '';
+    inset: 0;
+    background: rgb(255 255 255 / 70%);
+  }
+}
+
+/* Crisp rim is painted above the refracted/softened backdrop. */
+@layer components {
+  .glass-refract[data-stillframe-native]::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    z-index: 2;
+    pointer-events: none;
+    border-radius: inherit;
+    box-shadow:
+      inset 0 1px 0 rgb(255 255 255 / 72%),
+      inset 0 -1px 0 rgb(255 255 255 / 32%),
+      inset 1px 0 0 rgb(255 255 255 / 24%),
+      inset -1px 0 0 rgb(255 255 255 / 24%);
   }
 }

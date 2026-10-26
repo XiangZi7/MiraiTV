@@ -4,7 +4,7 @@ export default defineNuxtPlugin(nuxtApp => {
   let watcher: GlassWatcher | undefined
   let disposed = false
 
-  nuxtApp.hook('app:mounted', async () => {
+  onNuxtReady(async () => {
     const { watchLiquidGlass } = await import('~/lib/liquid-glass')
     if (!disposed) watcher = watchLiquidGlass()
   })

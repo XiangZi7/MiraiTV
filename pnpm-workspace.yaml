@@ -1,0 +1,2 @@
+patchedDependencies:
+  html2canvas-pro@2.0.0: patches/html2canvas-pro@2.0.0.patch

@@ -111,7 +111,7 @@ const ICON_POSITION = {
       aria-hidden="true"
       :class="
         cn(
-          'pointer-events-none absolute top-1/2 -translate-y-1/2 text-ink-3',
+          'pointer-events-none absolute top-1/2 z-10 -translate-y-1/2 text-ink-2',
           ICON_POSITION[size]
         )
       "
@@ -138,7 +138,7 @@ const ICON_POSITION = {
       :placeholder="placeholder"
       :class="
         cn(
-          'glass-surface glass-control w-full rounded-full text-ink placeholder:text-ink-3',
+          'glass-search-input glass-surface glass-control w-full rounded-full text-ink placeholder:text-ink-2',
           'transition-colors duration-200 ease-out-soft',
           'hover:border-line-strong focus:border-brand/60',
           '[&::-webkit-search-cancel-button]:appearance-none',
@@ -209,3 +209,14 @@ const ICON_POSITION = {
     />
   </form>
 </template>
+
+<style scoped>
+.glass-search-input {
+  --glass-tint: rgb(248 250 253 / 90%);
+  background: var(--glass-tint);
+  border-color: rgb(128 149 179 / 26%);
+}
+.glass-search-input:focus {
+  --glass-tint: rgb(255 255 255 / 98%);
+}
+</style>

@@ -89,7 +89,7 @@ onBeforeUnmount(() => {
       v-if="canScrollLeft"
       icon="lucide:chevron-left"
       label="向左滚动"
-      variant="glass"
+      variant="solid"
       size="lg"
       :class="
         cn(
@@ -105,7 +105,7 @@ onBeforeUnmount(() => {
       v-if="canScrollRight"
       icon="lucide:chevron-right"
       label="向右滚动"
-      variant="glass"
+      variant="solid"
       size="lg"
       :class="
         cn(

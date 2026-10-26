@@ -379,7 +379,7 @@ function optionLabel(panel: SettingPanel, value: string) {
     >
       <span
         v-if="!playing && !buffering"
-        class="glass-surface glass-on-image flex size-16 items-center justify-center rounded-full"
+        class="glass-surface glass-refract glass-on-image flex size-16 items-center justify-center rounded-full"
       >
         <Icon
           name="lucide:play"
@@ -407,11 +407,15 @@ function optionLabel(panel: SettingPanel, value: string) {
     <div
       :class="
         cn(
-          'absolute inset-x-0 bottom-0 bg-linear-to-t from-black/85 via-black/55 to-transparent px-3 pt-10 pb-2 transition-opacity duration-300 ease-out-soft sm:px-4',
+          'player-glass-controls player-glass-shell glass-on-image absolute inset-x-2 bottom-2 rounded-2xl px-3 pt-1 pb-2 transition-opacity duration-300 ease-out-soft sm:inset-x-4 sm:bottom-4 sm:rounded-3xl sm:px-4',
           chromeHidden && 'pointer-events-none opacity-0'
         )
       "
     >
+      <span
+        aria-hidden="true"
+        class="player-glass-optics glass-surface glass-refract"
+      />
       <!-- 进度条 -->
       <div
         class="group/track relative rounded-full py-2 has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-brand"
@@ -422,7 +426,7 @@ function optionLabel(panel: SettingPanel, value: string) {
             :style="{ width: `${progress}%` }"
           />
           <span
-            class="absolute top-1/2 size-3 -translate-x-1/2 -translate-y-1/2 scale-0 rounded-full bg-white shadow-md transition-transform duration-200 ease-out-soft group-focus-within/track:scale-100 group-hover/track:scale-100"
+            class="absolute top-1/2 size-3 -translate-x-1/2 -translate-y-1/2 scale-0 rounded-full bg-white shadow-md transition-transform duration-200 ease-out-soft group-focus-within/track:scale-100 group-hover/track:scale-100 max-sm:scale-100"
             :style="{ left: `${progress}%` }"
           />
         </div>
@@ -490,7 +494,7 @@ function optionLabel(panel: SettingPanel, value: string) {
               min="0"
               max="100"
               aria-label="音量"
-              class="w-0 cursor-pointer accent-brand opacity-0 transition-all duration-300 ease-out-soft group-hover/volume:w-16 group-hover/volume:opacity-100"
+              class="w-0 cursor-pointer accent-brand opacity-0 transition-all duration-300 ease-out-soft group-focus-within/volume:w-16 group-focus-within/volume:opacity-100 group-hover/volume:w-16 group-hover/volume:opacity-100"
             />
           </div>
 
@@ -540,83 +544,136 @@ function optionLabel(panel: SettingPanel, value: string) {
     >
       <div
         v-if="openPanel"
-        class="glass-surface glass-on-image absolute right-3 bottom-14 max-h-[calc(100%-4rem)] w-56 max-w-[calc(100%-1.5rem)] overflow-y-auto rounded-xl p-1.5 sm:right-4 sm:bottom-16"
+        class="player-glass-menu player-glass-shell glass-on-image absolute right-2 bottom-24 max-h-[calc(100%-7rem)] w-56 max-w-[calc(100%-1rem)] rounded-2xl sm:right-4 sm:bottom-28"
       >
-        <div class="mb-1 flex border-b border-white/12 pb-1">
+        <span
+          aria-hidden="true"
+          class="player-glass-optics glass-surface glass-refract"
+        />
+        <div class="player-glass-options overflow-y-auto p-1.5">
+          <div class="mb-1 flex border-b border-white/12 pb-1">
+            <button
+              v-for="panel in SETTING_PANELS"
+              :key="panel.key"
+              type="button"
+              :aria-pressed="openPanel === panel.key"
+              :class="
+                cn(
+                  'flex-1 cursor-pointer rounded-md py-1.5 text-xs',
+                  openPanel === panel.key
+                    ? 'bg-brand-soft text-brand'
+                    : 'text-ink-2 hover:bg-white/10'
+                )
+              "
+              @click="togglePanel(panel.key)"
+            >
+              {{ panel.label }}
+            </button>
+          </div>
+          <template v-if="openPanel === 'quality' && lines?.length">
+            <p class="px-2.5 pt-1.5 pb-1 text-[0.6875rem] text-ink-3">
+              播放线路
+            </p>
+            <button
+              v-for="item in lines"
+              :key="item.value"
+              type="button"
+              :disabled="requestPending"
+              :aria-pressed="line === item.value"
+              :class="
+                cn(
+                  'flex min-h-10 w-full cursor-pointer items-center justify-between gap-3 rounded-lg px-2.5 py-2 text-left text-xs transition-colors disabled:cursor-wait disabled:opacity-50',
+                  line === item.value
+                    ? 'bg-brand-soft text-brand'
+                    : 'text-ink-2 hover:bg-white/10 hover:text-ink'
+                )
+              "
+              @click="pickLine(item.value)"
+            >
+              <span class="min-w-0 break-words">{{ item.label }}</span>
+              <Icon
+                v-if="line === item.value"
+                name="lucide:check"
+                class="size-3 shrink-0"
+              />
+            </button>
+            <p
+              v-if="showQualityChoices && playback?.urls.length"
+              class="mt-1 border-t border-white/12 px-2.5 pt-2 pb-1 text-[0.6875rem] text-ink-3"
+            >
+              清晰度
+            </p>
+          </template>
           <button
-            v-for="panel in SETTING_PANELS"
-            :key="panel.key"
+            v-for="option in PANEL_CONFIG[openPanel].options"
+            :key="option"
             type="button"
-            :aria-pressed="openPanel === panel.key"
             :class="
               cn(
-                'flex-1 cursor-pointer rounded-md py-1.5 text-xs',
-                openPanel === panel.key
-                  ? 'bg-brand-soft text-brand'
-                  : 'text-ink-2 hover:bg-white/10'
-              )
-            "
-            @click="togglePanel(panel.key)"
-          >
-            {{ panel.label }}
-          </button>
-        </div>
-        <template v-if="openPanel === 'quality' && lines?.length">
-          <p class="px-2.5 pt-1.5 pb-1 text-[0.6875rem] text-ink-3">播放线路</p>
-          <button
-            v-for="item in lines"
-            :key="item.value"
-            type="button"
-            :disabled="requestPending"
-            :aria-pressed="line === item.value"
-            :class="
-              cn(
-                'flex min-h-10 w-full cursor-pointer items-center justify-between gap-3 rounded-lg px-2.5 py-2 text-left text-xs transition-colors disabled:cursor-wait disabled:opacity-50',
-                line === item.value
+                'flex min-h-10 w-full cursor-pointer items-center justify-between gap-3 rounded-lg px-2.5 py-2 text-left text-xs transition-colors',
+                PANEL_CONFIG[openPanel].current() === option
                   ? 'bg-brand-soft text-brand'
                   : 'text-ink-2 hover:bg-white/10 hover:text-ink'
               )
             "
-            @click="pickLine(item.value)"
+            @click="pick(openPanel, option)"
           >
-            <span class="min-w-0 break-words">{{ item.label }}</span>
+            <span class="min-w-0 break-words">{{
+              optionLabel(openPanel, option)
+            }}</span>
             <Icon
-              v-if="line === item.value"
+              v-if="PANEL_CONFIG[openPanel].current() === option"
               name="lucide:check"
               class="size-3 shrink-0"
             />
           </button>
-          <p
-            v-if="showQualityChoices && playback?.urls.length"
-            class="mt-1 border-t border-white/12 px-2.5 pt-2 pb-1 text-[0.6875rem] text-ink-3"
-          >
-            清晰度
-          </p>
-        </template>
-        <button
-          v-for="option in PANEL_CONFIG[openPanel].options"
-          :key="option"
-          type="button"
-          :class="
-            cn(
-              'flex min-h-10 w-full cursor-pointer items-center justify-between gap-3 rounded-lg px-2.5 py-2 text-left text-xs transition-colors',
-              PANEL_CONFIG[openPanel].current() === option
-                ? 'bg-brand-soft text-brand'
-                : 'text-ink-2 hover:bg-white/10 hover:text-ink'
-            )
-          "
-          @click="pick(openPanel, option)"
-        >
-          <span class="min-w-0 break-words">{{
-            optionLabel(openPanel, option)
-          }}</span>
-          <Icon
-            v-if="PANEL_CONFIG[openPanel].current() === option"
-            name="lucide:check"
-            class="size-3 shrink-0"
-          />
-        </button>
+        </div>
       </div>
     </Transition>
   </div>
 </template>
+
+<style scoped>
+.player-glass-shell {
+  isolation: isolate;
+  overflow: hidden;
+  border: 1px solid rgb(255 255 255 / 30%);
+  box-shadow:
+    0 8px 28px rgb(0 0 0 / 20%),
+    inset 0 1px rgb(255 255 255 / 25%);
+}
+.player-glass-optics {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  border: 0;
+  border-radius: inherit;
+  --glass-tint: rgb(16 24 36 / 18%);
+  --glass-backdrop: blur(6px) saturate(1.15);
+}
+.player-glass-optics[data-stillframe-native]::before {
+  background: var(--glass-tint);
+}
+.player-glass-controls {
+  min-height: 76px;
+}
+.player-glass-menu {
+  display: flex;
+  z-index: 15;
+}
+.player-glass-menu .player-glass-optics {
+  --glass-tint: rgb(16 24 36 / 28%);
+}
+.player-glass-options {
+  width: 100%;
+  min-height: 0;
+  scrollbar-width: thin;
+  scrollbar-color: rgb(255 255 255 / 30%) transparent;
+}
+@media (prefers-reduced-transparency: reduce) {
+  .player-glass-shell .player-glass-optics {
+    --glass-tint: rgb(12 19 32 / 96%);
+  }
+}
+</style>

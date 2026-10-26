@@ -1,0 +1,22 @@
+{
+  "project": "StillFrame",
+  "commit": "d57d0214fc13114f17f5854afde7e27eca77119c",
+  "files": {
+    "button-color.ts": "c39a0bfde6bd0d3944b0a0503d2a3492ff0cf4d0b3c23aec74e2f24911ddf970",
+    "context-options.ts": "418730442728c8a7fd07c691b0b7bbb1d53666a9284e2561aa0a2300b8aadc7a",
+    "context/types.ts": "694dfeacf839d5396be1c056c61abe8c21e28902fc8581986c32df01d54ceedd",
+    "core/clear-glass.ts": "3972f8ca3b869bcc5c57362c0cb8cb8e44bc69951179b41c1bf4bc20ca2e15bb",
+    "core/device.ts": "79e14cb731bb1bb27fb20384cc662568bc39151d5c2f66444e91e032d13400d5",
+    "core/diffusion.ts": "2b67eb45ca8453295026f442d6d5d3d986fdcb56f5da1126ffb706ec979ad658",
+    "core/foreground.ts": "e027119edbd193976176ff5c8b52e13576b859686ef197bfb75701b66629e7df",
+    "core/passes.ts": "2a1523bb76a31be17aa6d2f70a0b3eccbb3946e708c3c63d804118b34f7c53a2",
+    "core/refraction.ts": "16736b02c114247d89e5a20825be0c72da1738abb997f7f372029b3a05e51c1c",
+    "core/render-regions.ts": "67e9161d141f959af296750c5662312f7581e3faa19bf970a614abcfe51a586f",
+    "core/renderer.ts": "85bd90e1c535fb6ba5bed0402d1b11bda853b8d08fd24a13cd38598ba5058fa5",
+    "core/surface.ts": "f61a510aa154c464679fe4cd52120c73d18e3417971a7bcc1f1e6395cbaa1017",
+    "core/types.ts": "48bf3027ff46a9ad409f30f8ee8a73bcee097618c4a225348964e311be03aba3",
+    "geometry.ts": "20501bd2790eddaa9c70716abba7b81330e68f601f89442087ac258b0281f084",
+    "material.ts": "bfec579c81e5520466357781e75a3a27a3de5248421377b20dd58a1be55787ea",
+    "renderer/types.ts": "7eaed46291e3130c6702b620ed1e12c1b4851c58d7e80e6889903a5ac8e0bbbd"
+  }
+}

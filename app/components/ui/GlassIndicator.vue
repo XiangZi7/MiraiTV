@@ -78,7 +78,7 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .glass-indicator {
-  --glass-tint: rgb(255 255 255 / 24%);
+  --glass-tint: rgb(255 255 255 / 88%);
   pointer-events: none;
   position: absolute;
   top: 0;

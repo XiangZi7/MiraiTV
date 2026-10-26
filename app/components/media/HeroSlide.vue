@@ -117,15 +117,16 @@ onMounted(() => {
             <UiButton
               :to="`/play/${current.id}`"
               icon="lucide:play"
-              class="h-11 px-4 sm:px-6"
+              variant="ghost"
+              class="h-11 bg-brand px-4 text-white shadow-sm hover:bg-brand/90 hover:text-white sm:px-6"
               >立即观看</UiButton
             >
             <UiButton
               :to="`/detail/${current.id}`"
-              variant="glass"
+              variant="ghost"
               icon="lucide:info"
               aria-label="作品详情"
-              class="h-11 px-4 sm:px-5"
+              class="h-11 border border-line-strong bg-white px-4 shadow-sm hover:bg-surface-2 sm:px-5"
               ><span class="hero-detail-label">作品详情</span></UiButton
             >
           </div>
@@ -151,9 +152,8 @@ onMounted(() => {
         <span class="text-[0.625rem] tracking-[0.25em] text-ink-3"
           >YOUR NEXT FAVORITE STORY</span
         >
-        <UiGlassSurface
-          refraction
-          class="hero-controls flex items-center gap-3 !rounded-full px-2 py-1"
+        <div
+          class="hero-controls flex items-center gap-3 rounded-full border border-line-strong bg-white px-2 py-1 shadow-sm"
         >
           <UiIconButton
             icon="lucide:chevron-left"
@@ -182,7 +182,7 @@ onMounted(() => {
             :disabled="total < 2"
             @click="emit('next')"
           />
-        </UiGlassSurface>
+        </div>
       </div>
     </div>
   </section>

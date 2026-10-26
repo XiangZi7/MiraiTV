@@ -62,7 +62,7 @@ const recommendations = computed(() =>
               aria-hidden="true"
             >
               <span
-                class="glass-surface glass-on-image flex size-11 items-center justify-center rounded-full"
+                class="flex size-11 items-center justify-center rounded-full border border-white/70 bg-black/65 text-white shadow-md"
               >
                 <Icon
                   name="lucide:arrow-up-right"

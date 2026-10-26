@@ -37,3 +37,7 @@ public/*.local.jpg
 public/*.local.webp
 
 .shots
+
+# Standalone glass distribution is imported by the Nuxt client.
+!packages/stillframe-glass/dist/
+!packages/stillframe-glass/dist/**

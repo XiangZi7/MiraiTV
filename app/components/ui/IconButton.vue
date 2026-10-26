@@ -31,7 +31,8 @@ const props = withDefaults(
 const VARIANT_CLASS: Record<IconButtonVariant, string> = {
   ghost: 'text-ink-2 hover:bg-white/8 hover:text-ink',
   glass: 'glass-surface glass-control text-ink',
-  solid: 'glass-surface glass-control text-ink-2 hover:text-ink',
+  solid:
+    'border border-line-strong bg-white text-ink-2 shadow-md hover:bg-surface-2 hover:text-ink',
   brand: 'glass-surface glass-control glass-accent',
 }
 

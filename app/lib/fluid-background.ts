@@ -59,6 +59,9 @@ export function createFluidBackground(canvas: HTMLCanvasElement) {
     depth: false,
     stencil: false,
     powerPreference: 'low-power',
+    // Glass captures this canvas asynchronously, after the compositor may have
+    // presented it. An opaque discarded buffer would otherwise read as black.
+    preserveDrawingBuffer: true,
   })
   if (!gl) return null
 
