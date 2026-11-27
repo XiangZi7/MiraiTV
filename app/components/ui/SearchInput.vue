@@ -212,7 +212,7 @@ const ICON_POSITION = {
 
 <style scoped>
 .glass-search-input {
-  --glass-tint: rgb(248 250 253 / 90%);
+  --glass-tint: rgb(248 248 250 / 90%);
   background: var(--glass-tint);
   border-color: rgb(128 149 179 / 26%);
 }

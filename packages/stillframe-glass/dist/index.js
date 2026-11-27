@@ -1,6 +1,6 @@
 /* StillFrame optical kernel. See ../NOTICE.md and ../provenance.json. */
 
-// packages/stillframe-glass/src/context-options.ts
+// packages/stillframe-glass/src/context/options.ts
 function glassContextOptions(overlay) {
   return {
     alpha: overlay,
@@ -15,7 +15,7 @@ function glassContextOptions(overlay) {
   };
 }
 
-// packages/stillframe-glass/src/core/passes.ts
+// packages/stillframe-glass/src/renderer/shaders/passes.ts
 var vertex = `attribute vec2 aPosition;
 void main(){gl_Position=vec4(aPosition,0.0,1.0);}`;
 var copy = `precision highp float;
@@ -30,10 +30,7 @@ ${Array.from({ length: 12 }, (_, n) => {
   return `sum+=(texture2D(uSource,uv+uStep*uOffsets[${i}])+texture2D(uSource,uv-uStep*uOffsets[${i}]))*uWeights[${i}];`;
 }).join("\n")}
 gl_FragColor=sum;}`;
-var weights = Array.from(
-  { length: 13 },
-  (_, i) => Math.exp(-0.5 * ((i - 6) / 2) ** 2)
-);
+var weights = Array.from({ length: 13 }, (_, i) => Math.exp(-0.5 * ((i - 6) / 2) ** 2));
 var total = weights.reduce((a, b) => a + b, 0);
 var blur = `precision highp float;
 uniform sampler2D uSource; uniform vec2 uResolution; uniform vec2 uStep;
@@ -41,7 +38,7 @@ void main(){vec2 uv=gl_FragCoord.xy/uResolution;vec4 sum=vec4(0.);
 ${weights.map((v, i) => `sum+=texture2D(uSource,uv+uStep*${((i - 6) / 2).toFixed(1)})*${(v / total).toFixed(9)};`).join("\n")}
 gl_FragColor=sum;}`;
 
-// packages/stillframe-glass/src/core/device.ts
+// packages/stillframe-glass/src/renderer/device.ts
 var Device = class {
   constructor(canvas) {
     this.canvas = canvas;
@@ -199,7 +196,7 @@ var Device = class {
   }
 };
 
-// packages/stillframe-glass/src/button-color.ts
+// packages/stillframe-glass/src/renderer/shaders/button-color.ts
 var buttonColorGLSL = `
 vec3 accentSurface(vec3 source, vec4 tint) {
   float lo=min(source.r,min(source.g,source.b));
@@ -217,8 +214,50 @@ float glassErf(float x) {
 }
 `;
 
-// packages/stillframe-glass/src/core/refraction.ts
+// packages/stillframe-glass/src/renderer/shaders/refraction.ts
+var navigationBackdropGap = 0.38;
+var glassDispersion = 0.46 / 32;
+function curvedLensProfile(height) {
+  return {
+    navigationRefraction: 1,
+    edgeDepth: height / 3,
+    relief: height / 4,
+    thickness: height / 9,
+    bend: 0,
+    curvature: 1
+  };
+}
 var refractionProfile = `
+// Cauchy n(lambda) = A + B/lambda\xB2, anchored at the yellow d line.
+vec3 navigationIndices(float spread){
+  const vec3 wavelength=vec3(.6563,.5461,.4861);
+  const vec3 invSq=1./(wavelength*wavelength);
+  return 1.46+spread*(invSq-1./(.5876*.5876))/(invSq.b-invSq.r);
+}
+float dielectricReflection(float cosI,float cosT,float eta){
+  float rs=(eta*cosI-cosT)/(eta*cosI+cosT);
+  float rp=(cosI-eta*cosT)/(cosI+eta*cosT);
+  return .5*(rs*rs+rp*rp);
+}
+struct NavigationRay {
+  float imageHit;
+  float textHit;
+  float reflectance;
+};
+// x points inward in the radial section. The other axis points toward the viewer.
+// Both plane intersections are in CSS pixels.
+NavigationRay traceNavigationRay(vec2 frontNormal,float thickness,float gap,float n){
+  vec2 incident=vec2(0.,-1.);
+  vec2 inside=refract(incident,frontNormal,1./n);
+  float backHit=thickness*inside.x/(-inside.y);
+  vec2 outgoing=refract(inside,vec2(0.,1.),n);
+  if(outgoing.y>=0.)return NavigationRay(backHit,backHit,1.); // total internal reflection
+  float textHit=backHit+gap*outgoing.x/(-outgoing.y);
+  float front=dielectricReflection(frontNormal.y,-dot(inside,frontNormal),1./n);
+  float back=dielectricReflection(-inside.y,-outgoing.y,n);
+  return NavigationRay(backHit,textHit,1.-(1.-front)*(1.-back));
+}
+// Single-interface shoulder for other controls: displacement, slope, mapping derivative.
 vec3 shoulderRay(float depth,float width,float base,float relief){
   float b=max(width,.001);
   float q=clamp(1.-depth/b,0.,1.);
@@ -234,7 +273,7 @@ vec3 shoulderRay(float depth,float width,float base,float relief){
 }
 `;
 
-// packages/stillframe-glass/src/core/clear-glass.ts
+// packages/stillframe-glass/src/renderer/shaders/clear-glass.ts
 var clearGlassGLSL = `
 vec3 clearGlassRay(float depth,float width,float base,float relief){
   float b=max(width,.001);
@@ -283,7 +322,7 @@ vec3 clearGlassColor(vec3 color,vec3 optical,vec2 outward,float depth){
 }
 `;
 
-// packages/stillframe-glass/src/core/surface.ts
+// packages/stillframe-glass/src/renderer/shaders/surface.ts
 var shape = `
 uniform vec4 uBounds; uniform float uRadius; uniform float uDpr;
 vec2 point(){return vec2(gl_FragCoord.x,uResolution.y-gl_FragCoord.y)/uDpr;}
@@ -297,9 +336,10 @@ float coverage(float d){return 1.-smoothstep(-.7/uDpr,.7/uDpr,d);}
 var surface = `precision highp float;
 uniform sampler2D uSource; uniform sampler2D uDiffuse;
 uniform sampler2D uFocused; uniform float uVolume;
-uniform vec2 uResolution; uniform vec4 uTint;
+uniform vec2 uResolution; uniform vec4 uTint; uniform vec4 uGlassTint;
 uniform vec4 uLens; // \u539A\u5EA6\u3001\u4F4D\u79FB\u3001\u9971\u548C\u5EA6\u3001\u53CD\u5C04
 uniform float uDispersion;
+uniform float uBackdropGap;
 uniform float uLegibility;
 uniform float uCurvature;
 uniform float uEdgeDepth;
@@ -317,7 +357,7 @@ uniform float uBodyReflection;
 uniform float uEdgeReturn;
 uniform float uSelectionTone;
 uniform sampler2D uNavigationBase; uniform sampler2D uNavigationText;
-uniform vec4 uNavigationBounds; uniform float uNavigationContent;
+uniform vec4 uNavigationBounds; uniform float uNavigationRefraction; uniform float uNavigationContent;
 uniform float uNavigationAtlas;
 ${shape}
 ${refractionProfile}
@@ -352,8 +392,14 @@ vec2 navigationUv(vec2 screenUv){
   vec2 local=(css-uNavigationBounds.xy)/uNavigationBounds.zw;
   return vec2(local.x,1.-local.y);
 }
-vec4 transmittedNavigation(vec2 textUv,vec2 imageUv,float clarity,float edgeFocus){
+vec4 sampleNavigationRay(NavigationRay path,vec2 uv,vec2 inward,float clarity,float edgeFocus){
+  vec2 limit=.5/uResolution;
+  vec2 textUv=clamp(uv+path.textHit*inward,limit,1.-limit);
   if(uNavigationContent<.5)return transmittedScene(textUv,clarity);
+  // \u58C1\u7EB8\u4F4D\u4E8E\u80CC\u9762\u4E0E\u6587\u5B57\u865A\u62DF\u5E73\u9762\u4E4B\u95F4\u3002\u6CBF\u540C\u4E00\u6761\u51FA\u5C04\u5149\u7EBF\u524D\u8FDB\u56DB\u5206\u4E4B\u4E00
+  // \u95F4\u8DDD\uFF0C\u8BA9\u8FB9\u7F18\u5E26\u52A8\u56FE\u7247\u7EB9\u7406\uFF0C\u540C\u65F6\u4FDD\u7559\u8FDE\u7EED\u3001\u6B63\u5411\u7684\u6210\u50CF\u3002
+  float imageHit=mix(path.imageHit,path.textHit,.25);
+  vec2 imageUv=clamp(uv+imageHit*inward,limit,1.-limit);
   vec4 base=texture2D(uNavigationBase,navigationUv(imageUv));
   // \u900F\u660E\u5B54\u4FDD\u7559\u524D\u5E8F\u8868\u5355\u73BB\u7483\u7684\u5149\u5B66\u80CC\u666F\uFF1B\u9875\u9762\u56FE\u7247\u59CB\u7EC8\u4F7F\u7528\u6B63\u5411\u5149\u8DEF\u3002
   if(base.a<1.)base+=transmittedScene(imageUv,clarity)*(1.-base.a);
@@ -380,63 +426,80 @@ void main(){
   else outward=(abs(local.x)-halfSize.x>abs(local.y)-halfSize.y)
     ?vec2(sign(local.x),0.):vec2(0.,sign(local.y));
   if(uClearGlass>.5)outward=clearGlassDirection(local,halfSize,uRadius,uEdgeDepth);
-  float band=max(.1,min(uLens.x,min(halfSize.x,halfSize.y)));
-  float t=clamp(-distance/band,0.,1.);
-  // \u4E09\u6B21\u5E73\u6ED1\u539A\u5EA6\u6E10\u53D8\u7684\u5BFC\u6570\u5728\u4E24\u4E2A\u7AEF\u70B9\u5747\u4E3A\u96F6\u3002
-  float slope=6.*t*(1.-t);
-  vec3 normal=normalize(vec3(outward*slope,1.));
   float rho=clamp(1.+distance/max(1.,min(halfSize.x,halfSize.y)),0.,.995);
-  vec3 convex=vec3(outward*rho,sqrt(max(.01,1.-rho*rho)));
-  normal=normalize(mix(normal,convex,clamp(uCurvature,0.,1.)));
-  if(uEdgeDepth>0.){
-    // \u5E73\u5766\u5149\u5B66\u5185\u90E8\u4E0E\u5F2F\u66F2\u8FB9\u7F18\u8FDE\u63A5\uFF0C\u8FDE\u63A5\u5904\u659C\u7387\u4E3A\u96F6\u3002
-    // SDF \u6DF1\u5EA6\u4F7F\u76F8\u540C\u622A\u9762\u73AF\u7ED5\u80F6\u56CA\u4E24\u7AEF\u3002
-    float edge=clamp(1.+distance/uEdgeDepth,0.,1.);
-    normal=normalize(vec3(outward*(2.*edge*edge),1.));
-  }
-  vec3 ray=refract(vec3(0.,0.,-1.),normal,1./1.46);
-  vec2 shift=ray.xy/max(abs(ray.z),.3)*uLens.y;
-  // \u6D45\u5C42\u4E3B\u4F53\u900F\u955C\u4E5F\u4F1A\u6CBF\u80F6\u56CA\u957F\u8F74\u653E\u5927\u3002
-  if(uEdgeDepth<=0.) shift-=local*vec2(.07,.12)*uCurvature;
-  vec3 optical=vec3(0.,0.,1.);
-  if(uRelief>0.){
-    float width=min(uEdgeDepth,min(halfSize.x,halfSize.y)-.5);
-    optical=shoulderRay(max(-distance,0.),width,uLens.x,uRelief);
-    if(uClearGlass>.5)optical=clearGlassRay(max(-distance,0.),width,uLens.x,uRelief);
-    normal=normalize(vec3(outward*optical.y,1.));
-    shift=-outward*optical.x;
-  }
-  if(uRimLens>.5){
-    float q=clamp(1.+distance/max(uEdgeDepth,.001),0.,1.);
-    float sag=1.-sqrt(max(0.,1.-q*q));
-    shift=-outward*sag*uLens.y;
-  }
-  vec2 offset=vec2(shift.x,-shift.y)*uDpr/uResolution;
-  vec2 limit=.5/uResolution;
-  vec2 sampleUv=clamp(uv+offset,limit,1.-limit);
-  vec2 imageUv=sampleUv;
-  if(uNavigationContent>.5){
-    // \u56FE\u7247\u7528\u6D45\u66F2\u9762\u4FDD\u6301\u6B63\u5411\uFF0C\u6587\u5B57\u4E0E\u6807\u7B7E\u6CBF\u7A84\u66F2\u8FB9\u56DE\u6298\u3002\u4E24\u8005\u5171\u7528\u540C\u4E00\u8F6E\u5ED3\u4E0E\u5149\u7167\u3002
-    float h=uBounds.w;
-    vec3 imageRay=shoulderRay(max(-distance,0.),h/3.,h/9.,h/4.);
-    vec2 imageShift=-outward*imageRay.x;
-    imageUv=clamp(uv+vec2(imageShift.x,-imageShift.y)*uDpr/uResolution,limit,1.-limit);
-  }
   float clarity=clamp(uCurvature,0.,1.)*(.18+.62*rho*rho)*clamp(uClarity,0.,1.);
   float thin=pow(clamp(1.+distance/max(uEdgeDepth,1.),0.,1.),2.);
-  // \u4E2D\u5FC3\u805A\u7126\u89C6\u56FE\u4ECD\u4FDD\u7559\u6F2B\u5C04\uFF0C\u6E05\u6670\u5EA6\u7531\u6750\u8D28\u53C2\u6570\u63A7\u5236\u3002
-  // \u4FDD\u6301\u8FB9\u7F18\u7AEF\u70B9\u4E0D\u53D8\uFF0C\u907F\u514D\u900F\u660E\u5EA6\u53D8\u5316\u4F7F\u6298\u53E0\u56FE\u50CF\u53D8\u9510\u3002
   clarity=mix(clarity,mix(clamp(uClarity,0.,.69),.69,thin),uVolume);
-  if(uRimLens>.5) clarity=0.;
+  if(uRimLens>.5)clarity=0.;
   if(uClearGlass>.5)clarity=clamp(uClarity,0.,1.);
-  vec4 sampleColor=transmittedNavigation(sampleUv,imageUv,clarity,thin);
-  // \u900F\u660E\u6750\u8D28\u7684\u8272\u6563\u4EE5 CSS \u50CF\u7D20\u8BA1\uFF0C\u4E0D\u968F\u6298\u5C04\u4F4D\u79FB\u653E\u5927\u6210\u5F69\u8272\u5E26\u3002
-  vec2 dispersionOffset=uClearGlass>.5
-    ?vec2(outward.x,-outward.y)*uDispersion*uDpr/uResolution
-      *clamp(optical.x,0.,1.)
-    :offset*uDispersion;
-  vec4 redSample=transmittedNavigation(clamp(sampleUv+dispersionOffset,limit,1.-limit),imageUv,clarity,thin);
-  vec4 blueSample=transmittedNavigation(clamp(sampleUv-dispersionOffset,limit,1.-limit),imageUv,clarity,thin);
+  vec3 normal;
+  vec3 optical=vec3(0.,0.,1.);
+  vec3 navigationReflection=vec3(0.);
+  vec4 sampleColor,redSample,blueSample;
+  vec2 limit=.5/uResolution;
+  if(uNavigationRefraction>.5){
+    float width=max(.001,min(uEdgeDepth,min(halfSize.x,halfSize.y)-.5));
+    float q=clamp(1.+min(distance,0.)/width,0.,1.);
+    float slope=3.*uRelief*q*q/width;
+    vec2 frontNormal=normalize(vec2(-slope,1.));
+    normal=vec3(-outward*frontNormal.x,frontNormal.y);
+    float thickness=uLens.x+uRelief*(1.-q*q*q);
+    float gap=uBackdropGap;
+    vec2 inward=vec2(-outward.x,outward.y)*uDpr/uResolution;
+    vec3 indices=navigationIndices(uDispersion);
+    NavigationRay green=traceNavigationRay(frontNormal,thickness,gap,indices.g);
+    sampleColor=sampleNavigationRay(green,uv,inward,clarity,thin);
+    redSample=sampleColor;
+    blueSample=sampleColor;
+    navigationReflection=vec3(green.reflectance);
+    if(q>0. && uDispersion>0.){
+      NavigationRay red=traceNavigationRay(frontNormal,thickness,gap,indices.r);
+      NavigationRay blue=traceNavigationRay(frontNormal,thickness,gap,indices.b);
+      redSample=sampleNavigationRay(red,uv,inward,clarity,thin);
+      blueSample=sampleNavigationRay(blue,uv,inward,clarity,thin);
+      navigationReflection=vec3(red.reflectance,green.reflectance,blue.reflectance);
+    }
+  }else{
+    float band=max(.1,min(uLens.x,min(halfSize.x,halfSize.y)));
+    float t=clamp(-distance/band,0.,1.);
+    // \u4E09\u6B21\u5E73\u6ED1\u539A\u5EA6\u6E10\u53D8\u7684\u5BFC\u6570\u5728\u4E24\u4E2A\u7AEF\u70B9\u5747\u4E3A\u96F6\u3002
+    float slope=6.*t*(1.-t);
+    normal=normalize(vec3(outward*slope,1.));
+    vec3 convex=vec3(outward*rho,sqrt(max(.01,1.-rho*rho)));
+    normal=normalize(mix(normal,convex,clamp(uCurvature,0.,1.)));
+    if(uEdgeDepth>0.){
+      // \u5E73\u5766\u5149\u5B66\u5185\u90E8\u4E0E\u5F2F\u66F2\u8FB9\u7F18\u8FDE\u63A5\uFF0C\u8FDE\u63A5\u5904\u659C\u7387\u4E3A\u96F6\u3002
+      // SDF \u6DF1\u5EA6\u4F7F\u76F8\u540C\u622A\u9762\u73AF\u7ED5\u80F6\u56CA\u4E24\u7AEF\u3002
+      float edge=clamp(1.+distance/uEdgeDepth,0.,1.);
+      normal=normalize(vec3(outward*(2.*edge*edge),1.));
+    }
+    vec3 ray=refract(vec3(0.,0.,-1.),normal,1./1.46);
+    vec2 shift=ray.xy/max(abs(ray.z),.3)*uLens.y;
+    // \u6D45\u5C42\u4E3B\u4F53\u900F\u955C\u4E5F\u4F1A\u6CBF\u80F6\u56CA\u957F\u8F74\u653E\u5927\u3002
+    if(uEdgeDepth<=0.) shift-=local*vec2(.07,.12)*uCurvature;
+    if(uRelief>0.){
+      float width=min(uEdgeDepth,min(halfSize.x,halfSize.y)-.5);
+      optical=shoulderRay(max(-distance,0.),width,uLens.x,uRelief);
+      if(uClearGlass>.5)optical=clearGlassRay(max(-distance,0.),width,uLens.x,uRelief);
+      normal=normalize(vec3(outward*optical.y,1.));
+      shift=-outward*optical.x;
+    }
+    if(uRimLens>.5){
+      float q=clamp(1.+distance/max(uEdgeDepth,.001),0.,1.);
+      float sag=1.-sqrt(max(0.,1.-q*q));
+      shift=-outward*sag*uLens.y;
+    }
+    vec2 offset=vec2(shift.x,-shift.y)*uDpr/uResolution;
+    vec2 sampleUv=clamp(uv+offset,limit,1.-limit);
+    sampleColor=transmittedScene(sampleUv,clarity);
+    // \u900F\u660E\u6750\u8D28\u7684\u8272\u6563\u4EE5 CSS \u50CF\u7D20\u8BA1\uFF0C\u4E0D\u968F\u6298\u5C04\u4F4D\u79FB\u653E\u5927\u6210\u5F69\u8272\u5E26\u3002
+    vec2 dispersionOffset=uClearGlass>.5
+      ?vec2(outward.x,-outward.y)*uDispersion*uDpr/uResolution
+        *clamp(optical.x,0.,1.)
+      :offset*uDispersion;
+    redSample=transmittedScene(clamp(sampleUv+dispersionOffset,limit,1.-limit),clarity);
+    blueSample=transmittedScene(clamp(sampleUv-dispersionOffset,limit,1.-limit),clarity);
+  }
   if(uEdgeReturn>0. && uRelief<=0.){
     // \u7B2C\u4E8C\u4E2A\u538B\u7F29\u540E\u7684\u5C40\u90E8\u80CC\u666F\u89C6\u56FE\u73AF\u7ED5\u8FB9\u7F18\u3002
     // \u5176\u8F74\u5411\u6CBF\u80F6\u56CA\u6CD5\u7EBF\u53D8\u5316\uFF0C\u4F7F\u7AEF\u90E8\u4E0E\u76F4\u8FB9\u8FDE\u7EED\u8854\u63A5\u3002
@@ -498,7 +561,10 @@ void main(){
       // \u4FDD\u6301\u76F8\u540C\u4F4E\u4EAE\u5EA6\u659C\u7387\uFF0C\u540C\u65F6\u8BA9\u53D7\u5149\u7EB8\u5F20\u548C\u76AE\u80A4\u4FDD\u7559
       // \u4E2D\u6027\u5149\u3002\u8FC7\u65E9\u8FDB\u5165\u80A9\u90E8\u538B\u7F29\u5E76\u72EC\u7ACB\u5904\u7406\u8272\u5EA6\uFF0C\u4F1A\u5148\u524A\u5F31
       // \u4E92\u8865\u8272\u901A\u9053\uFF0C\u4F7F\u6574\u4E2A\u4F53\u79EF\u770B\u8D77\u6765\u88AB\u67D3\u8272\u3002
-      float neutral=energy*.40/(energy+.80)+.008;
+      // \u5728\u9971\u548C\u5F69\u8272\u58C1\u7EB8\u4E0A\u4FDD\u7559\u4F4E\u5F3A\u5EA6\u901A\u9053\uFF0C\u907F\u514D\u4E2D\u6027\u73AF\u5883\u5149\u628A\u84DD\u8272\u51B2\u6210\u7070\u8272\u3002
+      float chromaRange=max(max(scene.r,scene.g),scene.b)-min(min(scene.r,scene.g),scene.b);
+      float ambient=.008-.005*uNavigationRefraction*smoothstep(.02,.18,chromaRange);
+      float neutral=energy*.40/(energy+.80)+ambient;
       float path=1.-.35*thin*(1.-uniformBody);
       vec3 chroma=(scene-vec3(energy))*exp(-.86*path);
       transmitted=mix(transmitted,displayLight(max(vec3(0.),vec3(neutral)+chroma)),uVolume);
@@ -567,7 +633,7 @@ void main(){
     curved=mix(lowLightReflection,curved,brightResponse);
   }
   color=mix(bevel,curved,clamp(uEnvironment,0.,1.));
-  if(uRelief>0.){
+  if(uRelief>0. && uNavigationRefraction<.5){
     // \u53CD\u5C04\u4E0E\u9002\u5EA6\u538B\u7F29\u54CD\u5E94\u5171\u7528\u5149\u7EBF\u51E0\u4F55\u3002
     // \u9AD8\u5149\u5BBD\u5EA6\u5E94\u72EC\u7ACB\u4E8E\u80A9\u90E8\u5BBD\u5EA6\uFF0C\u907F\u514D\u51FA\u73B0\u7070\u5E26\u3002
     float edgeLight=max(fresnel-.035,0.)*exp(-depth/1.8);
@@ -576,10 +642,29 @@ void main(){
     body*=1.-uLens.w*concentration*.045;
     color=mix(body,vec3(1.),clamp(uLens.w*edgeLight*(.7+1.8*upper),0.,.25));
   }
+  // \u8C03\u7528\u65B9\u663E\u5F0F\u58F0\u660E\u7684 .glassEffect(... .tint(...)) \u67D3\u8272\u3002
+  // \u4E0E\u6750\u8D28\u81EA\u8EAB\u7684\u8272\u8C03\u5206\u5F00\uFF0C\u5E76\u5148\u4E8E\u72EC\u7ACB\u63CF\u8FB9\u5408\u6210\u3002
+  float styledAlpha=outputAlpha+(1.-outputAlpha)*uGlassTint.a;
+  color=(color*outputAlpha*(1.-uGlassTint.a)+uGlassTint.rgb*uGlassTint.a)/max(styledAlpha,.00001);
+  outputAlpha=styledAlpha;
+  if(uNavigationRefraction>.5){
+    // \u5C4F\u5E55\u53EA\u63D0\u4F9B\u540E\u65B9\u573A\u666F\u3002\u7528\u73AF\u5883\u5149\u8FD1\u4F3C\u53CD\u5C04\u65B9\u5411\u7684\u8F90\u4EAE\u5EA6\uFF0C\u4E24\u4E2A\u754C\u9762\u51B3\u5B9A\u5176\u5360\u6BD4\u3002
+    vec3 scene=linearLight(clamp(below.rgb/max(below.a,.00001),0.,1.));
+    vec3 environment=vec3(.04+.55*glint*(.45+.55*upper))+scene*.35;
+    vec3 weight=mix(navigationReflection*clamp(uLens.w,0.,1.),vec3(1.),step(vec3(1.),navigationReflection));
+    color=displayLight(mix(linearLight(clamp(color,0.,1.)),environment,weight));
+  }
   // \u67D4\u548C\u63A0\u5C04\u53CD\u5C04\u6CBF\u5916\u6CD5\u7EBF\u5206\u5E03\uFF0C\u8870\u51CF\u8303\u56F4\u8986\u76D6
   // \u591A\u4E2A\u7269\u7406\u50CF\u7D20\uFF0C\u907F\u514D\u65E7\u5B9E\u73B0\u4E2D\u56FA\u5B9A\u4E00\u50CF\u7D20\u767D\u8272\u63CF\u8FB9\u3002
   float facing=.35+.65*pow(abs(dot(outward,normalize(vec2(-.6,-.8)))),2.);
   float outline=exp(-max(-distance,0.)/1.25)*facing*uEdgeHighlight;
+  if(uSelection>.5 && uEdgeHighlight>0.){
+    // \u72EC\u7ACB\u7684 0.8px \u5DE6\u4E0A\u4EAE\u3001\u53F3\u4E0B\u6697\u8F6E\u5ED3\uFF1B\u4E0D\u6269\u5927\u4E3A\u6A21\u7CCA\u5149\u6655\u3002
+    float gradient=clamp(.5-.25*(local.x/halfSize.x+local.y/halfSize.y),0.,1.);
+    // SwiftUI stroke \u4EE5\u8DEF\u5F84\u4E3A\u4E2D\u5FC3\uFF0C\u5185\u4FA7\u53EA\u5360\u7EBF\u5BBD\u7684\u4E00\u534A\u3002
+    float stroke=1.-smoothstep(0.,.8,max(-distance,0.));
+    outline=stroke*mix(.08,.34,gradient)*uEdgeHighlight;
+  }
   if(uRimLens>.5) {
     float depth=max(-distance,0.);
     float band=.5*(glassErf((depth+.9)/.226274)-glassErf((depth-.9)/.226274));
@@ -607,7 +692,7 @@ void main(){
   gl_FragColor=foreground+body*(1.-foreground.a);
 }`;
 
-// packages/stillframe-glass/src/geometry.ts
+// packages/stillframe-glass/src/shapes/geometry.ts
 function intersect(a, b) {
   const x = Math.max(a.x, b.x), y = Math.max(a.y, b.y);
   const width = Math.min(a.x + a.width, b.x + b.width) - x;
@@ -616,19 +701,13 @@ function intersect(a, b) {
 }
 function scissorRect(rect, width, height, dpr) {
   const left = Math.max(0, Math.floor(rect.x * dpr));
-  const right = Math.min(
-    Math.round(width * dpr),
-    Math.ceil((rect.x + rect.width) * dpr)
-  );
+  const right = Math.min(Math.round(width * dpr), Math.ceil((rect.x + rect.width) * dpr));
   const bottom = Math.max(0, Math.floor((height - rect.y - rect.height) * dpr));
-  const top = Math.min(
-    Math.round(height * dpr),
-    Math.ceil((height - rect.y) * dpr)
-  );
+  const top = Math.min(Math.round(height * dpr), Math.ceil((height - rect.y) * dpr));
   return [left, bottom, Math.max(0, right - left), Math.max(0, top - bottom)];
 }
 
-// packages/stillframe-glass/src/core/diffusion.ts
+// packages/stillframe-glass/src/renderer/diffusion.ts
 function diffusionKernel(sigma) {
   if (!Number.isFinite(sigma) || sigma <= 0 || sigma > 8)
     throw new RangeError("Paired diffusion supports physical sigma in (0, 8]");
@@ -674,7 +753,7 @@ function diffusionPlan(sigmaX, sigmaY) {
   };
 }
 
-// packages/stillframe-glass/src/core/render-regions.ts
+// packages/stillframe-glass/src/renderer/render-regions.ts
 function paddedRegion(bounds, padding, width, height) {
   return intersect(
     {
@@ -699,7 +778,9 @@ function layerSamplePadding(value) {
   if (value.relief > 0)
     shift = (Math.max(0, value.thickness) + value.relief) / 0.3;
   if (value.rimLens > 0.5) shift = Math.abs(value.bend);
-  shift *= 1 + Math.abs(value.dispersion);
+  if (value.navigationRefraction > 0.5) {
+    shift += (value.backdropGap ?? value.bounds.height * navigationBackdropGap) / 0.3;
+  } else shift *= 1 + Math.abs(value.dispersion);
   if (value.edgeReturn > 0 && value.relief <= 0)
     shift = Math.max(shift, half + 28);
   return shift + 2;
@@ -720,8 +801,164 @@ function targetScissor(rect, width, height, targetWidth, targetHeight) {
   );
   return [left, bottom, Math.max(0, right - left), Math.max(0, top - bottom)];
 }
+function layerReadRegion(value, width, height, dpr, targetWidth, targetHeight, dense) {
+  const scaleX = targetWidth / width, scaleY = targetHeight / height;
+  const texel = Math.max(1 / scaleX, 1 / scaleY);
+  let padding = layerSamplePadding(value) + 2 / dpr;
+  if (value.blur > 0.01) {
+    const sigma = value.blur * dpr;
+    const plan = dense && value.clarity < 1 && sigma <= 16 ? diffusionPlan(sigma, sigma) : void 0;
+    const passes = plan?.passes ?? 1;
+    const support = plan ? Math.max(
+      Math.ceil(3 * plan.sigmaX) / scaleX,
+      Math.ceil(3 * plan.sigmaY) / scaleY
+    ) : 3 * value.blur;
+    padding += 2 * passes * support + (4 * passes + 3) * texel;
+    if (value.volume > 0) padding += 7.2 + 8 * texel;
+  }
+  return paddedRegion(value.bounds, padding, width, height);
+}
+function mergeRenderRegions(regions) {
+  const result = [];
+  for (const region of regions) {
+    let bounds = { ...region };
+    for (let i = 0; i < result.length; ) {
+      const other = result[i];
+      if (!intersect(bounds, other)) {
+        i++;
+        continue;
+      }
+      const x = Math.min(bounds.x, other.x), y = Math.min(bounds.y, other.y);
+      bounds = {
+        x,
+        y,
+        width: Math.max(bounds.x + bounds.width, other.x + other.width) - x,
+        height: Math.max(bounds.y + bounds.height, other.y + other.height) - y
+      };
+      result.splice(i, 1);
+      i = 0;
+    }
+    result.push(bounds);
+  }
+  return result;
+}
 
-// packages/stillframe-glass/src/core/foreground.ts
+// packages/stillframe-glass/src/renderer/SourceAtlas.ts
+var SourceAtlas = class {
+  constructor(createCanvas = () => document.createElement("canvas")) {
+    this.createCanvas = createCanvas;
+  }
+  createCanvas;
+  canvas;
+  frame;
+  input;
+  key = "";
+  revision = 0;
+  prepare(input, width, height, regions, dirty, limit) {
+    const image = input;
+    const w = image.videoWidth ?? image.naturalWidth ?? image.width;
+    const h = image.videoHeight ?? image.naturalHeight ?? image.height;
+    let tiles;
+    let packedWidth = 0, packedHeight = 0;
+    const drawable = (source) => !("data" in source && ArrayBuffer.isView(source.data));
+    if (w && h && regions?.length && drawable(input)) {
+      tiles = regions.map((output) => {
+        const x = Math.max(0, Math.floor(output.x * w / width) - 2);
+        const y = Math.max(0, Math.floor(output.y * h / height) - 2);
+        const right = Math.min(
+          w,
+          Math.ceil((output.x + output.width) * w / width) + 2
+        );
+        const bottom = Math.min(
+          h,
+          Math.ceil((output.y + output.height) * h / height) + 2
+        );
+        const atlas = {
+          x: 0,
+          y: packedHeight,
+          width: right - x,
+          height: bottom - y
+        };
+        packedWidth = Math.max(packedWidth, atlas.width);
+        packedHeight += atlas.height;
+        return {
+          output,
+          atlas,
+          world: {
+            x: x * width / w,
+            y: y * height / h,
+            width: atlas.width * width / w,
+            height: atlas.height * height / h
+          }
+        };
+      });
+      if (packedWidth > limit || packedHeight > limit || packedWidth * packedHeight >= w * h * 0.6)
+        tiles = void 0;
+    }
+    const key = tiles ? [
+      width,
+      height,
+      w,
+      h,
+      ...tiles.flatMap((t) => [
+        t.output.x,
+        t.output.y,
+        t.output.width,
+        t.output.height
+      ])
+    ].join(":") : `full:${w}:${h}`;
+    if (!dirty && this.frame && this.input === input && this.key === key)
+      return this.frame;
+    this.key = key;
+    this.input = input;
+    if (tiles && drawable(input)) {
+      const canvas = this.canvas ??= this.createCanvas();
+      if (canvas.width !== packedWidth) canvas.width = packedWidth;
+      if (canvas.height !== packedHeight) canvas.height = packedHeight;
+      const context = canvas.getContext("2d");
+      if (!context) throw new Error("Canvas 2D source atlas is unavailable");
+      context.clearRect(0, 0, packedWidth, packedHeight);
+      for (const { world, atlas } of tiles)
+        context.drawImage(
+          input,
+          Math.round(world.x * w / width),
+          Math.round(world.y * h / height),
+          atlas.width,
+          atlas.height,
+          atlas.x,
+          atlas.y,
+          atlas.width,
+          atlas.height
+        );
+      this.frame = { source: canvas, tiles, revision: ++this.revision };
+    } else this.frame = { source: input, revision: ++this.revision };
+    return this.frame;
+  }
+  dispose() {
+    if (this.canvas) {
+      this.canvas.width = 1;
+      this.canvas.height = 1;
+    }
+    this.canvas = void 0;
+    this.frame = void 0;
+    this.input = void 0;
+  }
+};
+var atlasCopy = `
+precision highp float;
+uniform sampler2D uSource;
+uniform vec2 uResolution;
+uniform vec4 uWorld;
+uniform vec4 uTile;
+uniform vec2 uAtlasSize;
+void main(){
+  vec2 local=(gl_FragCoord.xy/uResolution-uWorld.xy)/uWorld.zw;
+  vec2 uv=uTile.xy+local*uTile.zw;
+  vec2 halfTexel=0.5/uAtlasSize;
+  gl_FragColor=texture2D(uSource,clamp(uv,uTile.xy+halfTexel,uTile.xy+uTile.zw-halfTexel));
+}`;
+
+// packages/stillframe-glass/src/renderer/shaders/foreground.ts
 var foreground = `precision highp float;
 uniform sampler2D uSource; uniform sampler2D uForeground; uniform vec2 uResolution;
 void main(){
@@ -731,7 +968,7 @@ void main(){
   gl_FragColor=overlay+base*(1.-overlay.a);
 }`;
 
-// packages/stillframe-glass/src/core/renderer.ts
+// packages/stillframe-glass/src/renderer/OpticalRenderer.ts
 function clearTransparentOutput(gl, width, height) {
   gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   gl.viewport(0, 0, width, height);
@@ -769,6 +1006,7 @@ var OpticalRenderer = class {
       );
       for (const [name, code] of Object.entries({
         copy,
+        atlasCopy,
         blur,
         diffusion,
         surface,
@@ -799,7 +1037,11 @@ var OpticalRenderer = class {
   textureLimit = 4096;
   kernels = new DiffusionKernelCache();
   navigationTextures;
+  navigationDiffuse;
+  navigationContent;
   navigationRevision = -1;
+  sourceAtlas = new SourceAtlas();
+  sourceRevision = -1;
   resize(width, height) {
     const limit = this.textureLimit;
     const compact = width * height <= 16e4 && Math.max(width, height) <= 960;
@@ -849,12 +1091,85 @@ var OpticalRenderer = class {
       ...targetScissor(region, width, height, target.width, target.height)
     );
   }
+  samplingRegions(width, height, layers) {
+    if (this.opaque || this.options.fullFrame) return void 0;
+    this.resize(width, height);
+    const [current, , horizontal, vertical] = this.targets;
+    return mergeRenderRegions(
+      layers.flatMap((value) => {
+        if (!layerOutputRegion(value, width, height, this.dpr)) return [];
+        const region = layerReadRegion(
+          value,
+          width,
+          height,
+          this.dpr,
+          horizontal.width,
+          vertical.height,
+          horizontal.width === current.width && vertical.height === current.height
+        );
+        return region ? [region] : [];
+      })
+    );
+  }
+  diffuseNavigation(frame) {
+    const d = this.device, gl = d.gl;
+    const source = this.navigationTextures[1];
+    if (!frame.blur) return source;
+    const tileWidth = Math.ceil(frame.bounds.width);
+    const width = tileWidth * (frame.diffusionAtlas ? 2 : 1);
+    const height = Math.ceil(frame.bounds.height);
+    if (this.navigationDiffuse?.[0].width !== width || this.navigationDiffuse[0].height !== height) {
+      this.navigationDiffuse?.forEach((target) => d.release(target));
+      this.navigationDiffuse = [
+        d.target(width, height),
+        d.target(width, height)
+      ];
+    }
+    gl.disable(gl.SCISSOR_TEST);
+    const program = this.programs.diffusion;
+    for (const axis of [0, 1]) {
+      const target = this.navigationDiffuse[axis];
+      d.use(
+        program,
+        target,
+        axis === 0 ? source : this.navigationDiffuse[0].texture
+      );
+      const scale = axis === 0 ? tileWidth / frame.bounds.width : height / frame.bounds.height;
+      const kernel = this.kernels.get(Math.min(8, frame.blur * scale));
+      gl.uniform1fv(d.uniform(program, "uWeights[0]"), kernel.weights);
+      gl.uniform1fv(d.uniform(program, "uOffsets[0]"), kernel.offsets);
+      gl.uniform2f(
+        d.uniform(program, "uStep"),
+        axis === 0 ? 1 / width : 0,
+        axis === 1 ? 1 / height : 0
+      );
+      d.draw();
+    }
+    return this.navigationDiffuse[1].texture;
+  }
   render(width, height, input, layers, updateSource = true, foregroundFrame, navigationFrame) {
     if (this.disposed) throw new Error("Renderer disposed");
     const d = this.device, gl = d.gl;
     if (gl.isContextLost()) throw new Error("Glass context lost");
     if (width <= 0 || height <= 0) return;
     this.resize(width, height);
+    let [current, next] = this.targets;
+    const [, , horizontal, vertical] = this.targets;
+    const viewport = { x: 0, y: 0, width, height };
+    const outputs = layers.flatMap((value) => {
+      const region = layerOutputRegion(value, width, height, this.dpr);
+      return region ? [region] : [];
+    });
+    const fullCopy = this.opaque || this.options.fullFrame;
+    const reads = this.samplingRegions(width, height, layers) ?? [viewport];
+    const sourceFrame = this.sourceAtlas.prepare(
+      input,
+      width,
+      height,
+      fullCopy ? void 0 : reads,
+      updateSource || !this.uploaded,
+      this.textureLimit
+    );
     if (navigationFrame && (updateSource || navigationFrame.revision !== this.navigationRevision)) {
       this.navigationTextures ??= [d.texture(), d.texture()];
       gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
@@ -875,13 +1190,14 @@ var OpticalRenderer = class {
             source
           );
         }
+        this.navigationContent = this.diffuseNavigation(navigationFrame);
         this.navigationRevision = navigationFrame.revision;
       } finally {
         gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
         gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
       }
     }
-    if (updateSource || !this.uploaded) {
+    if (sourceFrame.revision !== this.sourceRevision) {
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, this.source);
       gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
@@ -893,21 +1209,48 @@ var OpticalRenderer = class {
           gl.RGBA,
           gl.RGBA,
           gl.UNSIGNED_BYTE,
-          input
+          sourceFrame.source
         );
+        this.sourceRevision = sourceFrame.revision;
         this.uploaded = true;
       } finally {
         gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
         gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
       }
     }
-    let [current, next] = this.targets;
-    const [, , horizontal, vertical] = this.targets;
     gl.disable(gl.BLEND);
     gl.disable(gl.SCISSOR_TEST);
-    d.use(this.programs.copy, current, this.source);
-    d.draw();
-    const viewport = { x: 0, y: 0, width, height };
+    if (sourceFrame.tiles) {
+      const p = this.programs.atlasCopy;
+      d.use(p, current, this.source);
+      const atlas = sourceFrame.source;
+      gl.uniform2f(d.uniform(p, "uAtlasSize"), atlas.width, atlas.height);
+      for (const tile of sourceFrame.tiles) {
+        const b = tile.world, t = tile.atlas;
+        gl.uniform4f(
+          d.uniform(p, "uWorld"),
+          b.x / width,
+          1 - (b.y + b.height) / height,
+          b.width / width,
+          b.height / height
+        );
+        gl.uniform4f(
+          d.uniform(p, "uTile"),
+          t.x / atlas.width,
+          1 - (t.y + t.height) / atlas.height,
+          t.width / atlas.width,
+          t.height / atlas.height
+        );
+        this.limitPass(tile.output, width, height, current);
+        d.draw();
+      }
+    } else {
+      d.use(this.programs.copy, current, this.source);
+      for (const region of reads) {
+        this.limitPass(region, width, height, current);
+        d.draw();
+      }
+    }
     let previousOutput;
     for (const l of layers) {
       const clip = intersect(l.clip ?? viewport, viewport);
@@ -1021,17 +1364,28 @@ var OpticalRenderer = class {
       if (previousOutput && !this.options.fullFrame) {
         gl.enable(gl.SCISSOR_TEST);
         gl.scissor(...previousOutput);
+        d.draw();
       } else {
-        gl.disable(gl.SCISSOR_TEST);
+        for (const region of reads) {
+          this.limitPass(region, width, height, next);
+          d.draw();
+        }
       }
-      d.draw();
       const outputScissor = scissorRect(output, width, height, this.dpr);
       gl.enable(gl.SCISSOR_TEST);
       gl.scissor(...outputScissor);
       const p = this.programs.surface;
       d.use(p, next, current.texture);
       this.shape(p, l);
-      const separated = navigationFrame && l.navigationRefraction > 0.5;
+      const separated = navigationFrame && l.navigationRefraction > 0.5 && l.backdropGap === void 0;
+      gl.uniform1f(
+        d.uniform(p, "uBackdropGap"),
+        l.backdropGap ?? l.bounds.height * navigationBackdropGap
+      );
+      gl.uniform1f(
+        d.uniform(p, "uNavigationRefraction"),
+        l.navigationRefraction
+      );
       gl.uniform1f(d.uniform(p, "uNavigationContent"), separated ? 1 : 0);
       gl.uniform1f(
         d.uniform(p, "uNavigationAtlas"),
@@ -1043,7 +1397,10 @@ var OpticalRenderer = class {
           "uNavigationText"
         ].entries()) {
           gl.activeTexture(gl.TEXTURE0 + 3 + index);
-          gl.bindTexture(gl.TEXTURE_2D, this.navigationTextures[index]);
+          gl.bindTexture(
+            gl.TEXTURE_2D,
+            index === 1 ? this.navigationContent : this.navigationTextures[0]
+          );
           gl.uniform1i(d.uniform(p, name), 3 + index);
         }
         const b = navigationFrame.bounds;
@@ -1063,6 +1420,7 @@ var OpticalRenderer = class {
       gl.uniform1i(d.uniform(p, "uFocused"), 2);
       gl.uniform1f(d.uniform(p, "uVolume"), l.volume);
       gl.uniform4fv(d.uniform(p, "uTint"), l.tint);
+      gl.uniform4fv(d.uniform(p, "uGlassTint"), l.glassTint);
       gl.uniform4f(
         d.uniform(p, "uLens"),
         l.thickness,
@@ -1155,7 +1513,22 @@ var OpticalRenderer = class {
       gl.activeTexture(gl.TEXTURE2);
       gl.bindTexture(gl.TEXTURE_2D, this.foregroundTexture);
       gl.uniform1i(d.uniform(this.programs.present, "uForeground"), 2);
-      d.draw();
+      const fullPresent = this.options.fullFrame || foregroundFrame && !foregroundFrame.bounds;
+      const foregroundBounds = (foregroundFrame?.bounds ?? []).flatMap(
+        (bounds) => {
+          const region = paddedRegion(bounds, 1 / this.dpr, width, height);
+          return region ? [region] : [];
+        }
+      );
+      const regions = fullPresent ? [viewport] : mergeRenderRegions([...outputs, ...foregroundBounds]);
+      for (const region of regions) {
+        if (fullPresent) gl.disable(gl.SCISSOR_TEST);
+        else {
+          gl.enable(gl.SCISSOR_TEST);
+          gl.scissor(...scissorRect(region, width, height, this.dpr));
+        }
+        d.draw();
+      }
     }
     gl.disable(gl.SCISSOR_TEST);
     gl.disable(gl.BLEND);
@@ -1166,12 +1539,15 @@ var OpticalRenderer = class {
       this.device.dispose();
       this.targets = [];
       this.focused = void 0;
+      this.navigationDiffuse = void 0;
+      this.navigationContent = void 0;
       this.kernels.clear();
+      this.sourceAtlas.dispose();
     }
   }
 };
 
-// packages/stillframe-glass/src/core/types.ts
+// packages/stillframe-glass/src/renderer/optical-types.ts
 function layer(bounds, options = {}) {
   return {
     bounds,
@@ -1187,6 +1563,7 @@ function layer(bounds, options = {}) {
     thickness: 9,
     bend: 11,
     tint: [1, 1, 1, 0.1],
+    glassTint: [0, 0, 0, 0],
     saturation: 1.12,
     reflection: 0.38,
     edgeHighlight: 0,
@@ -1205,12 +1582,38 @@ function layer(bounds, options = {}) {
   };
 }
 
-// packages/stillframe-glass/src/displacement.ts
+// packages/stillframe-glass/src/shapes/navigation-optics.ts
+function navigationRay(depth, width, thickness, relief, gap, index = 1.46) {
+  const q = Math.max(0, Math.min(1, 1 - depth / Math.max(width, 1e-3)));
+  const slope = 3 * relief * q * q / Math.max(width, 1e-3);
+  const a = Math.atan(slope);
+  const inside = a - Math.asin(Math.sin(a) / index);
+  const z = Math.max(0, thickness) + relief * (1 - q ** 3);
+  const imageHit = z * Math.tan(inside);
+  const exitSin = index * Math.sin(inside);
+  if (exitSin >= 1) return { imageHit, textHit: imageHit, reflectance: 1 };
+  const outgoing = Math.asin(exitSin);
+  const fresnel = (cosI, cosT, eta) => {
+    const rs = (eta * cosI - cosT) / (eta * cosI + cosT);
+    const rp = (cosI - eta * cosT) / (cosI + eta * cosT);
+    return (rs * rs + rp * rp) / 2;
+  };
+  const front = fresnel(Math.cos(a), Math.cos(a - inside), 1 / index);
+  const back = fresnel(Math.cos(inside), Math.cos(outgoing), index);
+  return {
+    imageHit,
+    textHit: imageHit + Math.max(0, gap) * Math.tan(outgoing),
+    reflectance: 1 - (1 - front) * (1 - back)
+  };
+}
+
+// packages/stillframe-glass/src/shapes/displacement.ts
 function createDisplacementField(width, height, options = {}) {
   const w = Math.max(1, Math.ceil(width)), h = Math.max(1, Math.ceil(height));
   const material = layer({ x: 0, y: 0, width, height }, options);
-  const circular = material.rimLens > 0.5;
-  const hasFocus = circular || options.navigation === "text";
+  const dualInterface = material.navigationRefraction > 0.5;
+  const circular = !dualInterface && material.rimLens > 0.5;
+  const hasFocus = dualInterface || circular || options.navigation === "text";
   const radius = Math.min(material.radius, width / 2, height / 2);
   const edge = Math.max(
     1e-3,
@@ -1238,7 +1641,14 @@ function createDisplacementField(width, height, options = {}) {
       const z = base2 + height / 4 * (1 - q ** 3);
       const alpha = Math.atan(2.25 * q * q);
       const rim = Math.max(0, 1 - depth / edge);
-      const ray = circular ? Math.max(0, material.bend) * (1 - Math.sqrt(Math.max(0, 1 - rim * rim))) : z * Math.tan(alpha - Math.asin(Math.sin(alpha) / 1.46));
+      const dualRay = dualInterface ? navigationRay(
+        depth,
+        edge,
+        material.thickness,
+        material.relief,
+        material.backdropGap ?? height * navigationBackdropGap
+      ) : null;
+      const ray = dualRay ? options.navigation === "text" ? dualRay.textHit : dualRay.imageHit + (dualRay.textHit - dualRay.imageHit) * 0.25 : circular ? Math.max(0, material.bend) * (1 - Math.sqrt(Math.max(0, 1 - rim * rim))) : z * Math.tan(alpha - Math.asin(Math.sin(alpha) / 1.46));
       profile[n] = options.preventFold ? Math.min(
         ray,
         profile[n + 1] + (circular ? 0.65 : 0.7) * edge / samples
@@ -1327,9 +1737,74 @@ function createDisplacementField(width, height, options = {}) {
   }
   return { width: w, height: h, pixels, scale: reach * 2 };
 }
+
+// packages/stillframe-glass/src/catalog/control-transmission.ts
+var CONTROL_REFLECTION = 0.36;
+var controlTint = (absorption) => [
+  0.07,
+  0.09,
+  0.13,
+  0.09 * absorption
+];
+var controlTransmission = {
+  tint: [0.07, 0.09, 0.13, 0.09],
+  saturation: 1.06,
+  legibility: 1,
+  reflection: CONTROL_REFLECTION,
+  dispersion: 0.016,
+  environment: 1
+};
+
+// packages/stillframe-glass/src/catalog/NavigationMaterial.ts
+var NAVIGATION_GLASS_TINT = [0, 0, 0, 0.18];
+function navigationTrackLayer(bounds, legibility, bodyReflection) {
+  return layer(bounds, {
+    ...controlTransmission,
+    contextual: 1,
+    adaptiveReflection: 1,
+    bodyReflection,
+    edgeReturn: 0,
+    volume: 1,
+    // regular 深色玻璃仍透出壁纸的色度，尤其是低亮度的蓝色。
+    saturation: 1.42,
+    legibility,
+    tint: controlTint(legibility),
+    glassTint: NAVIGATION_GLASS_TINT,
+    blur: 0.9,
+    clarity: 0.2,
+    edgeHighlight: 0,
+    dispersion: glassDispersion,
+    ...curvedLensProfile(bounds.height)
+  });
+}
+function navigationSelectionLayer(bounds, selectionTone) {
+  return layer(bounds, {
+    ...curvedLensProfile(bounds.height),
+    backdropGap: bounds.height / 8,
+    blur: 2,
+    clarity: 0.65,
+    // regular 主体按参考截图校准为中性灰；公开的黑色染色独立叠加。
+    tint: [0.62, 0.62, 0.62, 0.35],
+    glassTint: NAVIGATION_GLASS_TINT,
+    selection: 1,
+    // 选中胶囊使用独立的细渐变轮廓，强度不随背景反射消失。
+    edgeHighlight: 1,
+    selectionTone,
+    saturation: 1.04,
+    reflection: 0.08,
+    environment: 1,
+    dispersion: glassDispersion
+  });
+}
 export {
   OpticalRenderer,
   createDisplacementField,
-  layer
+  curvedLensProfile,
+  glassDispersion,
+  layer,
+  navigationBackdropGap,
+  navigationRay,
+  navigationSelectionLayer,
+  navigationTrackLayer
 };
 //# sourceMappingURL=index.js.map

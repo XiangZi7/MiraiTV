@@ -101,7 +101,7 @@ function submitSearch(value: string) {
 .header-shell {
   transition: border-color 200ms;
   --glass-border: rgb(255 255 255 / 65%);
-  --glass-shadow: 0 8px 24px rgb(37 55 86 / 14%);
+  --glass-shadow: 0 8px 24px rgb(24 24 28 / 14%);
   box-shadow: var(--glass-shadow);
 }
 .is-scrolled .header-shell {
@@ -115,8 +115,8 @@ function submitSearch(value: string) {
 .header-shell :deep(a[aria-label='搜索']) {
   background: rgb(255 255 255 / 88%);
   box-shadow:
-    inset 0 0 0 1px rgb(128 149 179 / 14%),
-    0 2px 8px rgb(37 55 86 / 5%);
+    inset 0 0 0 1px rgb(128 128 136 / 14%),
+    0 2px 8px rgb(24 24 28 / 5%);
 }
 .header-shell :deep(button[aria-label='观看记录']),
 .header-shell :deep(button[aria-label='登录']),

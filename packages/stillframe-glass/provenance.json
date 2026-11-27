@@ -10,13 +10,97 @@
     "core/diffusion.ts": "2b67eb45ca8453295026f442d6d5d3d986fdcb56f5da1126ffb706ec979ad658",
     "core/foreground.ts": "e027119edbd193976176ff5c8b52e13576b859686ef197bfb75701b66629e7df",
     "core/passes.ts": "2a1523bb76a31be17aa6d2f70a0b3eccbb3946e708c3c63d804118b34f7c53a2",
-    "core/refraction.ts": "16736b02c114247d89e5a20825be0c72da1738abb997f7f372029b3a05e51c1c",
-    "core/render-regions.ts": "67e9161d141f959af296750c5662312f7581e3faa19bf970a614abcfe51a586f",
-    "core/renderer.ts": "85bd90e1c535fb6ba5bed0402d1b11bda853b8d08fd24a13cd38598ba5058fa5",
-    "core/surface.ts": "f61a510aa154c464679fe4cd52120c73d18e3417971a7bcc1f1e6395cbaa1017",
-    "core/types.ts": "48bf3027ff46a9ad409f30f8ee8a73bcee097618c4a225348964e311be03aba3",
+    "core/refraction.ts": "6711e766d6692cb34e9acbf92a061550ede32551e444e1b3d5524bc77a7745d7",
+    "core/render-regions.ts": "1b9ae7c0512948d17348165f212329968e91ca6343a0aecc314ee059aed88524",
+    "core/renderer.ts": "e3857294aa1650f9c4ac45c1d6332256c256faba94d5f323b3cf2b0ea7cd29f5",
+    "core/surface.ts": "7c0dbc493dc98c68de6dd433a9141de1ca906bffba5e3ebc6c510701ffcfbbea",
+    "core/types.ts": "1a9f69a7a82008012781f001728517d4329cfdb0e02bb03915d7f7a81b02aba7",
     "geometry.ts": "20501bd2790eddaa9c70716abba7b81330e68f601f89442087ac258b0281f084",
     "material.ts": "bfec579c81e5520466357781e75a3a27a3de5248421377b20dd58a1be55787ea",
-    "renderer/types.ts": "7eaed46291e3130c6702b620ed1e12c1b4851c58d7e80e6889903a5ac8e0bbbd"
+    "renderer/types.ts": "b19296bf2348affa4e0f81bd9663f4f430217c2fc30aab06dd80f4a4e9fd3d2d",
+    "core/SourceAtlas.ts": "1391b2a242cc08950b2d4d483ecf1a82832bd811203373682a05b50e00145230",
+    "NavigationMaterial.ts": "064f430b4c559c0e17bb54efacb0ef9a675131c13f4d705ba6b9a66232463104",
+    "control-transmission.ts": "cfd7cdbd587e3263ea984d32bdfb76d3706fce0e73c6ad954612b08364124f62"
+  },
+  "snapshotDate": "2026-11-24",
+  "workingTree": true,
+  "note": "Source hashes identify the local Stillframe snapshot before the directory refactor. Relocations record package paths and hashes after updating imports and formatting.",
+  "relocations": {
+    "button-color.ts": {
+      "path": "renderer/shaders/button-color.ts",
+      "sha256": "bfc258c29d5f5f360dd9399bff0b63434b61e8da1e784c2fe8524927d73233dd"
+    },
+    "context-options.ts": {
+      "path": "context/options.ts",
+      "sha256": "418730442728c8a7fd07c691b0b7bbb1d53666a9284e2561aa0a2300b8aadc7a"
+    },
+    "context/types.ts": {
+      "path": "context/types.ts",
+      "sha256": "0644bb799fa076374d4519c08f043f6c4e4251049b81f9827d6936068be3780e"
+    },
+    "core/clear-glass.ts": {
+      "path": "renderer/shaders/clear-glass.ts",
+      "sha256": "560c9f2271ded3fe89a8402b26b90f5c198b7f63999313a3a019908ad71e6d6c"
+    },
+    "core/device.ts": {
+      "path": "renderer/device.ts",
+      "sha256": "ace795d3b854419a7754b4b92cf84766381fec21ef688d8e7792f0e8a14980e2"
+    },
+    "core/diffusion.ts": {
+      "path": "renderer/diffusion.ts",
+      "sha256": "846a82aad8e6b02fb6d595c467372f4c8ec66303a92aa354a166dfa5743b534d"
+    },
+    "core/foreground.ts": {
+      "path": "renderer/shaders/foreground.ts",
+      "sha256": "fbc270f902c4fca3e9c46f3a130ab2af6d1201b39b39373fa9ad00e8d14febcb"
+    },
+    "core/passes.ts": {
+      "path": "renderer/shaders/passes.ts",
+      "sha256": "2a1523bb76a31be17aa6d2f70a0b3eccbb3946e708c3c63d804118b34f7c53a2"
+    },
+    "core/refraction.ts": {
+      "path": "renderer/shaders/refraction.ts",
+      "sha256": "0d8b4132d7c18a2ee848ba6b681c3a2f648e742a9591285c73599548902f816a"
+    },
+    "core/render-regions.ts": {
+      "path": "renderer/render-regions.ts",
+      "sha256": "5de1a117d68516b5bc3fb6bc711b1694d83160c01865b2df3955332a9ee85468"
+    },
+    "core/renderer.ts": {
+      "path": "renderer/OpticalRenderer.ts",
+      "sha256": "3b1cb40248b5526048e8a86676b305f21957170a4f0cf5c3da5ad33f3ec3371b"
+    },
+    "core/surface.ts": {
+      "path": "renderer/shaders/surface.ts",
+      "sha256": "1633a4c37aad81895d70b4cff0c02b0a1da648e1b16978fbb12d2c8042a73b6c"
+    },
+    "core/types.ts": {
+      "path": "renderer/optical-types.ts",
+      "sha256": "8d264f5d2d7c652adfb6dba8b9b64b6af93cc284db12ed391209a29b9ca5ac41"
+    },
+    "geometry.ts": {
+      "path": "shapes/geometry.ts",
+      "sha256": "9dc07dfb0960f53ee6999737379d78af3f672082241ba667247f7e55afc43434"
+    },
+    "material.ts": {
+      "path": "catalog/material.ts",
+      "sha256": "30320f108ea3b25b1acb372af33fdfe925e684a140b304326265d63cf8d26d6c"
+    },
+    "renderer/types.ts": {
+      "path": "renderer/types.ts",
+      "sha256": "854cf37c9c6087e16c3b128d1dc5d5898675979bf51f7ace9e5b07de285a579a"
+    },
+    "core/SourceAtlas.ts": {
+      "path": "renderer/SourceAtlas.ts",
+      "sha256": "0f61b582f6ae0fc8f3c20f614c2fb9a3a394fb75c176787c19cae81f39473207"
+    },
+    "NavigationMaterial.ts": {
+      "path": "catalog/NavigationMaterial.ts",
+      "sha256": "87800e4d5dccea2f329d3816c90a22169562638e26361bd6be245b7dac87c958"
+    },
+    "control-transmission.ts": {
+      "path": "catalog/control-transmission.ts",
+      "sha256": "2b47bb010680c3cd5877880e8766237f8fbf838ec280fed1b25dba70483c59d9"
+    }
   }
 }

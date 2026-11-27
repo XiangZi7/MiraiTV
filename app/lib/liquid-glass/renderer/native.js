@@ -1,0 +1,245 @@
+import { createNavigationLayers } from '../context/navigation-layers.js'
+import { createDisplacementField } from '../../../../packages/stillframe-glass/dist/index.js'
+import { createNavigationField } from '../shapes/navigation-optics.js'
+import { applyNativeField, createSvgNode } from './methods-native-filters.js'
+
+const sessions = new WeakMap()
+const selector =
+  '.glass-surface.glass-refract, .glass-indicator.is-ready, .glass-surface.glass-popover'
+const NS = 'http://www.w3.org/2000/svg'
+let sequence = 0
+export function supportsNativeBackdrop(win) {
+  return (
+    !!win.CSS?.supports('backdrop-filter', 'url(#stillframe-test)') &&
+    /Chrome|Chromium|Edg\//.test(win.navigator.userAgent)
+  )
+}
+export function watchNativeGlass(root) {
+  let session = sessions.get(root)
+  if (!session) {
+    session = { users: 0, dispose: createNative(root) }
+    sessions.set(root, session)
+  }
+  session.users++
+  let stopped = false
+  return {
+    stop() {
+      if (stopped) return
+      stopped = true
+      if (--session.users === 0) {
+        session.dispose()
+        sessions.delete(root)
+      }
+    },
+  }
+}
+function createNative(root) {
+  const doc = root.ownerDocument,
+    win = doc.defaultView
+  const layers = createNavigationLayers(root)
+  const preference = win.matchMedia('(prefers-reduced-transparency: reduce)')
+  const host = doc.createElementNS(NS, 'svg'),
+    defs = doc.createElementNS(NS, 'defs')
+  host.setAttribute('width', '0')
+  host.setAttribute('height', '0')
+  host.setAttribute('aria-hidden', 'true')
+  host.setAttribute('data-stillframe-native-root', '')
+  host.style.cssText = 'position:fixed;pointer-events:none;overflow:hidden'
+  host.append(defs)
+  doc.body.append(host)
+  const surfaces = new Map(),
+    maps = new Map()
+  let frame = 0,
+    stopped = false
+  function clear(element) {
+    const item = surfaces.get(element)
+    item?.filter.remove()
+    layers.detach(element)
+    surfaces.delete(element)
+    sizes.unobserve(element)
+    element.removeAttribute('data-stillframe-native')
+    element.removeAttribute('data-stillframe-ready')
+    element.style.removeProperty('--stillframe-native-filter')
+    element.style.removeProperty('--stillframe-text-filter')
+  }
+  async function update(element) {
+    const rect = element.getBoundingClientRect()
+    if (rect.width < 1 || rect.height < 1 || preference.matches) return
+    const style = win.getComputedStyle(element)
+    const radius = Math.min(
+      parseFloat(style.borderTopLeftRadius) || 0,
+      rect.width / 2,
+      rect.height / 2
+    )
+    const selection = element.classList.contains('glass-indicator'),
+      popover = element.classList.contains('glass-popover')
+    const separated = element.matches(
+      '.header-shell,.mobile-dock,[data-stillframe-navigation]'
+    )
+    const circular =
+      separated || element.classList.contains('player-glass-optics')
+    const rimHeight =
+      circular && !separated ? Math.min(rect.height, 76) : rect.height
+    const width = Math.round(rect.width * 2) / 2,
+      height = Math.round(rect.height * 2) / 2
+    const key = [
+      width,
+      height,
+      radius,
+      selection,
+      popover,
+      separated,
+      circular,
+    ].join(':')
+    let item = surfaces.get(element)
+    if (item?.key === key) return
+    if (!item) {
+      const filter = createSvgNode(doc, 'filter', {
+        id: `stillframe-live-${++sequence}`,
+        filterUnits: 'userSpaceOnUse',
+        primitiveUnits: 'userSpaceOnUse',
+        x: 0,
+        y: 0,
+        'color-interpolation-filters': 'linearRGB',
+      })
+      defs.append(filter)
+      item = { filter }
+      surfaces.set(element, item)
+      sizes.observe(element)
+    }
+    let field = maps.get(key)
+    if (!field) {
+      const opticalOptions = {
+        radius,
+        preventFold: true,
+        navigation: !selection && !popover,
+        edgeDepth: circular ? rimHeight * 0.375 : height / 3,
+        relief: Math.min(12, height / 4),
+        thickness: circular ? rimHeight * 0.375 : selection ? 9 : 20,
+        rimLens: circular ? 1 : 0,
+        depthEffect: false,
+        bend: circular ? rimHeight * 0.375 : 0,
+      }
+      const value = separated
+        ? createNavigationField(width, height, radius)
+        : createDisplacementField(width, height, opticalOptions)
+      const encodeAlpha = (value, channel) => {
+        const pixels = new Uint8ClampedArray(value.pixels.length)
+        for (let i = 0; i < pixels.length; i += 4) {
+          pixels[i] = pixels[i + 1] = pixels[i + 2] = 0
+          pixels[i + 3] = value.pixels[i + channel]
+        }
+        const canvas = doc.createElement('canvas')
+        canvas.width = value.width
+        canvas.height = value.height
+        canvas
+          .getContext('2d')
+          .putImageData(
+            new win.ImageData(pixels, value.width, value.height),
+            0,
+            0
+          )
+        return canvas.toDataURL()
+      }
+      // Alpha is numeric and bypasses monitor/image color-profile conversion.
+      const x = encodeAlpha(value, 0),
+        y = encodeAlpha(value, 1)
+      const decode = href => {
+        const image = new win.Image()
+        image.src = href
+        return image.decode()
+      }
+      const focus = separated ? encodeAlpha(value, 2) : null
+      field = {
+        x,
+        y,
+        scale: value.scale,
+        blur: selection ? 0 : separated ? 8 : 12,
+        focus,
+        rimBlur: separated ? 1.2 : 0,
+        ready: Promise.all([
+          decode(x),
+          decode(y),
+          ...(focus ? [decode(focus)] : []),
+        ]),
+      }
+      maps.set(key, field)
+      if (maps.size > 48) maps.delete(maps.keys().next().value)
+    }
+    item.key = key
+    try {
+      await field.ready
+    } catch {
+      return
+    }
+    if (
+      stopped ||
+      preference.matches ||
+      surfaces.get(element) !== item ||
+      item.key !== key
+    )
+      return
+    applyNativeField(item.filter, field, width, height)
+    if (separated) layers.attach(element)
+    const { filter } = item
+    element.style.setProperty(
+      '--stillframe-native-filter',
+      `url(#${filter.id})`
+    )
+    element.setAttribute('data-stillframe-native', '')
+    element.setAttribute('data-stillframe-ready', '')
+    item.key = key
+  }
+  function scan() {
+    frame = 0
+    if (stopped) return
+    const wanted = new Set(
+      preference.matches
+        ? []
+        : Array.from(root.querySelectorAll(selector)).filter(
+            e => !e.closest('[data-stillframe-mirror]')
+          )
+    )
+    if (!preference.matches && root.matches(selector)) wanted.add(root)
+    for (const element of surfaces.keys())
+      if (!wanted.has(element) || !element.isConnected) clear(element)
+    for (const element of wanted) update(element)
+  }
+  function schedule() {
+    if (!frame && !stopped) frame = win.requestAnimationFrame(scan)
+  }
+  const sizes = new win.ResizeObserver(entries => {
+    for (const { target } of entries) update(target)
+  })
+  const mutations = new win.MutationObserver(records => {
+    if (
+      records.some(
+        r =>
+          !host.contains(r.target) &&
+          !r.target.closest?.('[data-stillframe-mirror]')
+      )
+    )
+      schedule()
+  })
+  mutations.observe(root, {
+    subtree: true,
+    childList: true,
+    attributes: true,
+    attributeFilter: ['class', 'hidden', 'inert', 'aria-hidden'],
+  })
+  preference.addEventListener('change', schedule)
+  win.addEventListener('resize', schedule, { passive: true })
+  scan()
+  return () => {
+    stopped = true
+    win.cancelAnimationFrame(frame)
+    mutations.disconnect()
+    sizes.disconnect()
+    preference.removeEventListener('change', schedule)
+    win.removeEventListener('resize', schedule)
+    for (const e of surfaces.keys()) clear(e)
+    host.remove()
+    maps.clear()
+    layers.stop()
+  }
+}

@@ -1,6 +1,8 @@
 # @miraitv/stillframe-glass
 
-Standalone ESM distribution of StillFrame's optical kernel. Original source commit and per-file hashes are recorded in `provenance.json`; source history remains in `NOTICE.md`.
+Standalone ESM distribution of StillFrame's optical kernel. Base source commit, latest local working-tree snapshot metadata and per-file hashes are recorded in `provenance.json`; source history remains in `NOTICE.md`.
+
+The package groups draw calls and GPU resources under `src/renderer/`, GLSL under `src/renderer/shaders/`, geometry under `src/shapes/`, materials under `src/catalog/` and context configuration under `src/context/`. The public entry remains `dist/index.js`. The provenance file records both the original source hashes and the relocated package paths.
 
 From the repository root, run `pnpm build:glass` to rebuild JavaScript, source maps and declarations. No local StillFrame checkout is needed after this snapshot.
 

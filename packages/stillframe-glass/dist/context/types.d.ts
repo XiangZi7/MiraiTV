@@ -1,6 +1,6 @@
-import type { Layer } from '../core/types';
-import type { Rect } from '../geometry';
-export type GlassElementKind = 'surface' | 'button' | 'text' | 'icon' | 'input' | 'select' | 'menu' | 'slider' | 'switch' | 'primitive' | 'portal';
+import type { Layer } from "../renderer/optical-types";
+import type { Rect } from "../shapes/geometry";
+export type GlassElementKind = "surface" | "button" | "text" | "icon" | "input" | "select" | "menu" | "slider" | "switch" | "primitive" | "portal";
 export type GlassAnimationState = {
     active: boolean;
     startedAt: number;
@@ -15,8 +15,8 @@ export type GlassElementBase = {
     animation?: GlassAnimationState;
 };
 export type GlassMaterialElement = GlassElementBase & {
-    kind: Exclude<GlassElementKind, 'text' | 'icon'>;
-    materialRole?: 'navigation-track' | 'navigation-selection';
+    kind: Exclude<GlassElementKind, "text" | "icon">;
+    materialRole?: "navigation-track" | "navigation-selection";
     layer: Layer;
     extraLayers?: readonly Layer[];
 };
@@ -29,7 +29,7 @@ export type GlassTextPaint = {
     opacity?: number;
 };
 export type GlassTextElement = GlassElementBase & {
-    kind: 'text';
+    kind: "text";
     text: string;
     paint: GlassTextPaint;
 };
@@ -40,7 +40,7 @@ export type GlassIconPaint = {
     fill?: boolean;
 };
 export type GlassIconElement = GlassElementBase & {
-    kind: 'icon';
+    kind: "icon";
     path: string;
     paint: GlassIconPaint;
     viewBox?: {

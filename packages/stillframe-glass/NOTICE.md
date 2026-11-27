@@ -1,6 +1,6 @@
 # Stillframe glass source record — 2026-09-22
 
-Current rendering is implemented in `core/`: device/resource management,
+Current rendering is organized under `renderer/` and `renderer/shaders/`: device/resource management,
 fullscreen passes, analytic thickness-field normals, Snell refraction,
 fixed Fresnel/specular lighting, clipped transparent presentation, and bounded
 numerical motion. No Goose renderer, shaders, compiled bundle, type declarations,
@@ -63,3 +63,5 @@ native browser backdrop composition. It is an additional adapter, not a
 modification to the sixteen kernel/type sources recorded in provenance.json.
 The native integration encodes its two displacement axes in alpha to avoid
 image color-profile transforms changing the neutral coordinate.
+
+2026-11-24: refreshed from the current local Stillframe working tree, including uncommitted dual-interface navigation refraction, reflection/transmission updates, precise diffusion and SourceAtlas. The provenance manifest records the base commit and byte hashes of this exact snapshot. MiraiTV adapter code remains separate.
