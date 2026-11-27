@@ -4,6 +4,8 @@
  * Changes: WebGL 1 compatibility, four theme colors, no grain, slower motion.
  * License and attribution: /licenses/paper-shaders/LICENSE.txt and NOTICE.txt.
  */
+import { notifyCanvasFrame } from './liquid-glass/context/canvas-frames.js'
+
 const vertexSource = `
 attribute vec2 position;
 varying vec2 uv;
@@ -133,6 +135,7 @@ export function createFluidBackground(canvas: HTMLCanvasElement) {
       draw(seconds: number) {
         gl.uniform1f(time, seconds)
         gl.drawArrays(gl.TRIANGLES, 0, 3)
+        notifyCanvasFrame(canvas)
       },
       destroy,
     }

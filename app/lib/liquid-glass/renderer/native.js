@@ -48,7 +48,8 @@ function createNative(root) {
   host.append(defs)
   doc.body.append(host)
   const surfaces = new Map(),
-    maps = new Map()
+    maps = new Map(),
+    observed = new Set()
   let frame = 0,
     stopped = false
   function clear(element) {
@@ -57,12 +58,20 @@ function createNative(root) {
     layers.detach(element)
     surfaces.delete(element)
     sizes.unobserve(element)
+    observed.delete(element)
     element.removeAttribute('data-stillframe-native')
     element.removeAttribute('data-stillframe-ready')
     element.style.removeProperty('--stillframe-native-filter')
     element.style.removeProperty('--stillframe-text-filter')
   }
   async function update(element) {
+    if (
+      stopped ||
+      !observed.has(element) ||
+      !element.isConnected ||
+      !element.matches(selector)
+    )
+      return
     const rect = element.getBoundingClientRect()
     if (rect.width < 1 || rect.height < 1 || preference.matches) return
     const style = win.getComputedStyle(element)
@@ -105,7 +114,6 @@ function createNative(root) {
       defs.append(filter)
       item = { filter }
       surfaces.set(element, item)
-      sizes.observe(element)
     }
     let field = maps.get(key)
     if (!field) {
@@ -175,6 +183,9 @@ function createNative(root) {
     if (
       stopped ||
       preference.matches ||
+      !observed.has(element) ||
+      !element.isConnected ||
+      !element.matches(selector) ||
       surfaces.get(element) !== item ||
       item.key !== key
     )
@@ -201,9 +212,17 @@ function createNative(root) {
           )
     )
     if (!preference.matches && root.matches(selector)) wanted.add(root)
-    for (const element of surfaces.keys())
+    for (const element of observed)
       if (!wanted.has(element) || !element.isConnected) clear(element)
-    for (const element of wanted) update(element)
+    for (const element of wanted) {
+      // Observe even initially empty/hidden surfaces. Content can give them a
+      // size without adding another element or changing a selector class.
+      if (!observed.has(element)) {
+        observed.add(element)
+        sizes.observe(element)
+      }
+      update(element)
+    }
   }
   function schedule() {
     if (!frame && !stopped) frame = win.requestAnimationFrame(scan)
@@ -212,14 +231,31 @@ function createNative(root) {
     for (const { target } of entries) update(target)
   })
   const mutations = new win.MutationObserver(records => {
-    if (
-      records.some(
-        r =>
-          !host.contains(r.target) &&
-          !r.target.closest?.('[data-stillframe-mirror]')
+    // Text, carousel classes and canvas readiness don't change the set of
+    // lenses. Their geometry is already covered by ResizeObserver. Avoid a
+    // page-wide selector/layout/style pass for every unrelated DOM update.
+    const containsSurface = node =>
+      node.nodeType === 1 &&
+      !node.closest('[data-stillframe-mirror]') &&
+      (node.matches(selector) ||
+        Array.from(node.querySelectorAll(selector)).some(
+          element => !element.closest('[data-stillframe-mirror]')
+        ))
+    for (const record of records) {
+      if (
+        host.contains(record.target) ||
+        record.target.closest?.('[data-stillframe-mirror]')
       )
-    )
-      schedule()
+        continue
+      const relevant =
+        record.type === 'attributes'
+          ? observed.has(record.target) || containsSurface(record.target)
+          : [...record.addedNodes, ...record.removedNodes].some(containsSurface)
+      if (relevant) {
+        schedule()
+        break
+      }
+    }
   })
   mutations.observe(root, {
     subtree: true,
@@ -237,7 +273,7 @@ function createNative(root) {
     sizes.disconnect()
     preference.removeEventListener('change', schedule)
     win.removeEventListener('resize', schedule)
-    for (const e of surfaces.keys()) clear(e)
+    for (const e of observed) clear(e)
     host.remove()
     maps.clear()
     layers.stop()

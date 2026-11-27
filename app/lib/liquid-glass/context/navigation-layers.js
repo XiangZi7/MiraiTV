@@ -1,3 +1,5 @@
+import { CANVAS_FRAME_EVENT, canvasFrameVersion } from './canvas-frames.js'
+
 /** Live, clipped DOM mirrors. Never serialize the page or upload screenshots. */
 export function createNavigationLayers(root) {
   const doc = root.ownerDocument,
@@ -8,7 +10,8 @@ export function createNavigationLayers(root) {
     dirty = true,
     stopped = false,
     sources = [],
-    bounds = new Map()
+    bounds = new Map(),
+    videos = []
   const style = doc.createElement('style')
   style.textContent = `
 [data-stillframe-mirror] { position:absolute;inset:-1px;z-index:-2;pointer-events:none;overflow:hidden;border-radius:inherit;isolation:isolate;contain:layout paint; }
@@ -81,6 +84,19 @@ export function createNavigationLayers(root) {
     const originals = [source, ...source.querySelectorAll('*')]
     const copies = [copy, ...copy.querySelectorAll('*')]
     const pairs = new Map()
+    const textNodes = new WeakMap()
+    // Pair before sanitizing. Removed script/embed siblings change child-node
+    // indexes, so numeric indexes cannot safely identify later text edits.
+    const originalText = doc.createTreeWalker(
+      source,
+      win.NodeFilter.SHOW_TEXT | win.NodeFilter.SHOW_COMMENT
+    )
+    const copiedText = doc.createTreeWalker(
+      copy,
+      win.NodeFilter.SHOW_TEXT | win.NodeFilter.SHOW_COMMENT
+    )
+    while (originalText.nextNode() && copiedText.nextNode())
+      textNodes.set(originalText.currentNode, copiedText.currentNode)
     for (let i = 0; i < originals.length; i++) {
       const a = originals[i],
         b = copies[i]
@@ -128,7 +144,12 @@ export function createNavigationLayers(root) {
         firstCopy.style.setProperty('margin-top', '0px', 'important')
       }
     }
-    return { copy, pairs, collapsedTop }
+    // Canvas pixels change without DOM mutations. Keep just those pairs for
+    // the animation loop instead of visiting every text/image/icon each frame.
+    const canvases = Array.from(pairs)
+      .filter(([source]) => source.tagName === 'CANVAS')
+      .map(([source, copy]) => ({ source, copy, version: -1, crop: '' }))
+    return { copy, pairs, textNodes, collapsedTop, canvases }
   }
   function tileFor(item, source) {
     let tile = item.tiles.get(source)
@@ -210,11 +231,15 @@ export function createNavigationLayers(root) {
   }
   function render() {
     frame = 0
-    if (stopped || !lenses.size) return
+    if (stopped || doc.hidden || !lenses.size) return
     const scrollX = win.scrollX,
-      scrollY = win.scrollY
+      scrollY = win.scrollY,
+      sceneWidth = `${doc.documentElement.clientWidth}px`
     if (dirty) {
       sources = candidates()
+      videos = Array.from(root.querySelectorAll('video')).filter(
+        video => !video.closest('[data-stillframe-mirror]')
+      )
       bounds = new Map(
         sources.map(source => {
           const r = source.getBoundingClientRect()
@@ -255,9 +280,7 @@ export function createNavigationLayers(root) {
     ])
     // A cloned <video> retains its poster, not the decoder's current frame.
     // Let the compositor sample the real video instead of mirroring it.
-    const videos = Array.from(root.querySelectorAll('video'))
-      .filter(video => !video.closest('[data-stillframe-mirror]'))
-      .map(video => video.getBoundingClientRect())
+    const videoRects = videos.map(video => video.getBoundingClientRect())
     for (const [element, item, r] of measured) {
       if (!element.isConnected) {
         detach(element)
@@ -267,7 +290,7 @@ export function createNavigationLayers(root) {
         element.removeAttribute('data-stillframe-separated')
         continue
       }
-      const liveVideo = videos.some(
+      const liveVideo = videoRects.some(
         v =>
           v.width > 0 &&
           v.height > 0 &&
@@ -276,7 +299,7 @@ export function createNavigationLayers(root) {
           v.top < r.bottom + 32 &&
           v.bottom > r.top - 32
       )
-      item.host.hidden = liveVideo
+      if (item.host.hidden !== liveVideo) item.host.hidden = liveVideo
       if (liveVideo) {
         element.removeAttribute('data-stillframe-separated')
         continue
@@ -314,10 +337,14 @@ export function createNavigationLayers(root) {
       // never read pixels or serialize a cross-origin/tainted scene.
       for (const [tileSource, tile] of item.tiles)
         if (active.includes(tileSource))
-          for (const [source, copy] of tile[0].pairs) {
-            if (source.tagName === 'CANVAS' && source.width && source.height) {
+          for (const entry of tile[0].canvases) {
+            const { source, copy } = entry
+            if (source.width && source.height) {
               const fluid = source.closest('.fluid-background')
               if (fluid && !source.classList.contains('is-ready')) continue
+              const version = canvasFrameVersion(source)
+              // Unknown canvas producers may animate without DOM events.
+              if (version === undefined) animatedCanvas = true
               try {
                 if (fluid && bounds.has(fluid)) {
                   // Copy only the narrow ambient strip sampled by this lens.
@@ -328,6 +355,20 @@ export function createNavigationLayers(root) {
                     Math.min(b.height - top, r.height + 96)
                   )
                   const width = Math.max(1, Math.ceil(b.width))
+                  const crop = [
+                    top,
+                    height,
+                    b.width,
+                    b.height,
+                    source.width,
+                    source.height,
+                  ].join(':')
+                  if (
+                    version !== undefined &&
+                    entry.version === version &&
+                    entry.crop === crop
+                  )
+                    continue
                   if (copy.width !== width) copy.width = width
                   if (copy.height !== Math.ceil(height))
                     copy.height = Math.ceil(height)
@@ -351,18 +392,29 @@ export function createNavigationLayers(root) {
                       copy.width,
                       copy.height
                     )
+                  entry.crop = crop
                 } else {
+                  const crop = `${source.width}:${source.height}`
+                  if (
+                    version !== undefined &&
+                    entry.version === version &&
+                    entry.crop === crop
+                  )
+                    continue
                   if (copy.width !== source.width) copy.width = source.width
                   if (copy.height !== source.height) copy.height = source.height
                   copy.getContext('2d')?.drawImage(source, 0, 0)
+                  entry.crop = crop
                 }
-                animatedCanvas = true
+                entry.version = version
               } catch {}
             }
           }
       for (const scene of item.scenes) {
-        scene.style.width = `${doc.documentElement.clientWidth}px`
-        scene.style.transform = `translate3d(${-r.left - scrollX}px,${-r.top - scrollY}px,0)`
+        if (scene.style.width !== sceneWidth) scene.style.width = sceneWidth
+        const transform = `translate3d(${-r.left - scrollX}px, ${-r.top - scrollY}px, 0px)`
+        if (scene.style.transform !== transform)
+          scene.style.transform = transform
       }
       if (!element.hasAttribute('data-stillframe-separated'))
         element.setAttribute('data-stillframe-separated', '')
@@ -371,20 +423,52 @@ export function createNavigationLayers(root) {
     if (animatedCanvas && !doc.hidden) schedule()
   }
   function schedule() {
-    if (!frame && !stopped) frame = win.requestAnimationFrame(render)
+    if (!frame && !stopped && !doc.hidden)
+      frame = win.requestAnimationFrame(render)
+  }
+  function syncText(record, tile) {
+    const target = record.target
+    if (record.type === 'characterData') {
+      const text = tile.textNodes.get(target)
+      if (!text) return false
+      text.data = target.data
+      return true
+    }
+    // Vue's textContent updates are childList mutations too. Rebuilding the
+    // containing section here reparses images, resets transitions and forces
+    // layout for a potentially large card grid on every counter/title change.
+    const copy = tile.pairs.get(target)
+    if (
+      !copy ||
+      [...record.addedNodes, ...record.removedNodes, ...target.childNodes].some(
+        node => node.nodeType !== 3
+      )
+    )
+      return false
+    copy.replaceChildren(
+      ...Array.from(target.childNodes, node => {
+        const text = doc.createTextNode(node.data)
+        tile.textNodes.set(node, text)
+        return text
+      })
+    )
+    return true
   }
   const observer = new win.MutationObserver(records => {
+    const main = root.querySelector('main')
     const changes = records.filter(r => {
       const e = r.target.nodeType === 1 ? r.target : r.target.parentElement
       if (!e || e.closest('[data-stillframe-mirror]')) return false
-      const main = root.querySelector('main')
       return (
         main?.contains(e) ||
         e.closest('footer,.fluid-background') ||
         (r.type === 'childList' &&
-          Array.from(r.addedNodes).some(
+          [...r.addedNodes, ...r.removedNodes].some(
             n =>
-              n.nodeType === 1 && (n.matches('main') || n.querySelector('main'))
+              n.nodeType === 1 &&
+              !n.matches('[data-stillframe-mirror]') &&
+              (n.matches('main,footer,.fluid-background,video') ||
+                n.querySelector('main,footer,.fluid-background,video'))
           ))
       )
     })
@@ -394,6 +478,7 @@ export function createNavigationLayers(root) {
         for (const item of lenses.values())
           for (const [source, tile] of item.tiles)
             if (source.contains(record.target)) {
+              if (tile.every(t => syncText(record, t))) continue
               tile.forEach(t => t.copy.remove())
               item.tiles.delete(source)
             }
@@ -416,6 +501,18 @@ export function createNavigationLayers(root) {
                 if (record.attributeName === 'style') t.geometry = null
                 if (value === null) copy.removeAttribute(record.attributeName)
                 else copy.setAttribute(record.attributeName, value)
+                if (
+                  copy.tagName === 'CANVAS' &&
+                  ['style', 'width', 'height'].includes(record.attributeName)
+                ) {
+                  // Copying an inline style removes the crop positioning;
+                  // assigning even the same canvas dimension clears pixels.
+                  const canvas = t.canvases.find(entry => entry.copy === copy)
+                  if (canvas) {
+                    canvas.version = -1
+                    canvas.crop = ''
+                  }
+                }
                 if (t.collapsedTop && copy === t.copy.firstElementChild)
                   copy.style.setProperty('margin-top', '0px', 'important')
               }
@@ -457,9 +554,29 @@ export function createNavigationLayers(root) {
     }
     schedule()
   }
+  const canvasFrame = event => {
+    for (const item of lenses.values())
+      for (const source of item.active || [])
+        if (
+          item.tiles
+            .get(source)?.[0]
+            .canvases.some(entry => entry.source === event.target)
+        ) {
+          schedule()
+          return
+        }
+  }
+  const visibility = () => {
+    if (doc.hidden) {
+      win.cancelAnimationFrame(frame)
+      frame = 0
+    } else invalidate()
+  }
   win.addEventListener('scroll', scroll, { passive: true, capture: true })
   win.addEventListener('resize', invalidate, { passive: true })
   root.addEventListener('load', invalidate, true)
+  root.addEventListener(CANVAS_FRAME_EVENT, canvasFrame)
+  doc.addEventListener('visibilitychange', visibility)
   return {
     attach,
     detach,
@@ -472,6 +589,8 @@ export function createNavigationLayers(root) {
       win.removeEventListener('scroll', scroll, true)
       win.removeEventListener('resize', invalidate)
       root.removeEventListener('load', invalidate, true)
+      root.removeEventListener(CANVAS_FRAME_EVENT, canvasFrame)
+      doc.removeEventListener('visibilitychange', visibility)
       for (const element of lenses.keys()) detach(element)
       style.remove()
     },
