@@ -106,6 +106,7 @@ onBeforeUnmount(() => {
   <div
     ref="background"
     class="fluid-background"
+    data-stillframe-source
     aria-hidden="true"
   >
     <canvas

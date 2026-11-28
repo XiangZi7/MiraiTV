@@ -76,7 +76,7 @@ useSeo(() => ({
 </script>
 
 <template>
-  <div class="container-page py-4 sm:py-6">
+  <div class="container-page py-4 sm:py-6" data-stillframe-source-root>
     <UiRequestState
       v-if="!media"
       :pending="detailStatus === 'pending'"

@@ -11,7 +11,7 @@ const SECONDARY_LINKS = [
 </script>
 
 <template>
-  <footer class="mt-12 border-t border-line/60 sm:mt-20">
+  <footer class="mt-12 border-t border-line/60 sm:mt-20" data-stillframe-source>
     <div
       class="container-page grid grid-cols-1 gap-7 py-7 sm:flex sm:items-start sm:justify-between sm:gap-10 sm:py-10"
     >

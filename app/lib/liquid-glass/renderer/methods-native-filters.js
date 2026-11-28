@@ -1,20 +1,54 @@
 const NS = 'http://www.w3.org/2000/svg'
+const graphs = new WeakMap()
+
+function setAttributes(node, attributes) {
+  for (const [key, value] of Object.entries(attributes)) {
+    const text = String(value)
+    if (node.getAttribute(key) !== text) node.setAttribute(key, text)
+  }
+}
+
+function setChildren(parent, children) {
+  if (
+    parent.children.length === children.length &&
+    children.every((child, index) => parent.children[index] === child)
+  )
+    return
+  parent.replaceChildren(...children)
+}
 
 export function createSvgNode(doc, name, attrs = {}) {
   const n = doc.createElementNS(NS, name)
-  for (const [key, value] of Object.entries(attrs))
-    n.setAttribute(key, String(value))
+  setAttributes(n, attrs)
   return n
 }
 
 export function applyNativeField(filter, field, width, height) {
-  const node = (name, attrs) => createSvgNode(filter.ownerDocument, name, attrs)
+  const kind = `${!!field.focus}:${field.blur > 0}`
+  let graph = graphs.get(filter)
+  if (graph?.kind !== kind) {
+    graph = { kind, nodes: [] }
+    graphs.set(filter, graph)
+  }
+  let cursor = 0
+  const children = []
+  const node = (name, attrs) => {
+    const index = cursor++
+    const value = (graph.nodes[index] ??= createSvgNode(
+      filter.ownerDocument,
+      name
+    ))
+    setAttributes(value, attrs)
+    return value
+  }
   const pad =
     field.scale + Math.ceil((field.blur || 0) * 3) + (field.focus ? 8 : 0)
-  filter.setAttribute('x', String(-pad))
-  filter.setAttribute('y', String(-pad))
-  filter.setAttribute('width', String(width + pad * 2))
-  filter.setAttribute('height', String(height + pad * 2))
+  setAttributes(filter, {
+    x: -pad,
+    y: -pad,
+    width: width + pad * 2,
+    height: height + pad * 2,
+  })
   const imageX = node('feImage', {
     href: field.x,
     x: 0,
@@ -35,21 +69,21 @@ export function applyNativeField(filter, field, width, height) {
   })
   const alphaMap = (input, result) => {
     const map = node('feComponentTransfer', { in: input, result })
-    map.append(
+    setChildren(map, [
       node('feFuncA', {
         type: 'linear',
         slope: 255 / 254,
         intercept: -1 / 254,
-      })
-    )
+      }),
+    ])
     return map
   }
   const warp = field.focus
-    ? applyNavigationWarp(node, filter, imageX, imageY, field.scale)
-    : applyAxisWarp(node, filter, imageX, imageY, alphaMap, field.scale)
+    ? applyNavigationWarp(node, children, imageX, imageY, field.scale)
+    : applyAxisWarp(node, children, imageX, imageY, alphaMap, field.scale)
   if (!field.focus && field.blur > 0) {
     warp.setAttribute('result', 'refractedBackdrop')
-    filter.append(
+    children.push(
       node('feGaussianBlur', {
         in: 'refractedBackdrop',
         stdDeviation: field.blur,
@@ -98,10 +132,11 @@ export function applyNativeField(filter, field, width, height) {
       k2: 1,
       k3: 1,
     })
-    filter.append(focus, blur, rim, sharp, body, blend)
+    children.push(focus, blur, rim, sharp, body, blend)
   }
+  setChildren(filter, children)
 }
-function applyNavigationWarp(node, filter, imageX, imageY, scale) {
+function applyNavigationWarp(node, children, imageX, imageY, scale) {
   // Read displacement from PNG alpha, then combine the two numeric channels.
   // One lookup keeps the horizontal and vertical components at the same pixel.
   const channel = (input, result, row) => {
@@ -138,10 +173,10 @@ function applyNavigationWarp(node, filter, imageX, imageY, scale) {
     xChannelSelector: 'R',
     yChannelSelector: 'G',
   })
-  filter.replaceChildren(imageX, imageY, red, green, vector, warp)
+  children.push(imageX, imageY, red, green, vector, warp)
   return warp
 }
-function applyAxisWarp(node, filter, imageX, imageY, alphaMap, scale) {
+function applyAxisWarp(node, children, imageX, imageY, alphaMap, scale) {
   const xMap = alphaMap('xAlpha', 'xMap'),
     yMap = alphaMap('yAlpha', 'yMap')
   // Displace using alpha only. Constant black in the unused axis is cancelled
@@ -171,6 +206,6 @@ function applyAxisWarp(node, filter, imageX, imageY, alphaMap, scale) {
     xChannelSelector: 'B',
     yChannelSelector: 'A',
   })
-  filter.replaceChildren(imageX, imageY, xMap, yMap, up, xWarp, left, warp)
+  children.push(imageX, imageY, xMap, yMap, up, xWarp, left, warp)
   return warp
 }

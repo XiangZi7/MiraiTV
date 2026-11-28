@@ -2,6 +2,8 @@ import { createNavigationLayers } from '../context/navigation-layers.js'
 import { createDisplacementField } from '../../../../packages/stillframe-glass/dist/index.js'
 import { createNavigationField } from '../shapes/navigation-optics.js'
 import { applyNativeField, createSvgNode } from './methods-native-filters.js'
+import { createFieldEncoder } from './field-encoder.js'
+import { createFieldCache } from './field-cache.js'
 
 const sessions = new WeakMap()
 const selector =
@@ -37,6 +39,7 @@ function createNative(root) {
   const doc = root.ownerDocument,
     win = doc.defaultView
   const layers = createNavigationLayers(root)
+  const encoder = createFieldEncoder(doc)
   const preference = win.matchMedia('(prefers-reduced-transparency: reduce)')
   const host = doc.createElementNS(NS, 'svg'),
     defs = doc.createElementNS(NS, 'defs')
@@ -48,10 +51,14 @@ function createNative(root) {
   host.append(defs)
   doc.body.append(host)
   const surfaces = new Map(),
-    maps = new Map(),
+    maps = createFieldCache(),
     observed = new Set()
   let frame = 0,
     stopped = false
+  function releaseFields() {
+    maps.clear()
+    encoder.dispose()
+  }
   function clear(element) {
     const item = surfaces.get(element)
     item?.filter.remove()
@@ -101,7 +108,7 @@ function createNative(root) {
       circular,
     ].join(':')
     let item = surfaces.get(element)
-    if (item?.key === key) return
+    if (item?.request?.key === key) return
     if (!item) {
       const filter = createSvgNode(doc, 'filter', {
         id: `stillframe-live-${++sequence}`,
@@ -131,33 +138,15 @@ function createNative(root) {
       const value = separated
         ? createNavigationField(width, height, radius)
         : createDisplacementField(width, height, opticalOptions)
-      const encodeAlpha = (value, channel) => {
-        const pixels = new Uint8ClampedArray(value.pixels.length)
-        for (let i = 0; i < pixels.length; i += 4) {
-          pixels[i] = pixels[i + 1] = pixels[i + 2] = 0
-          pixels[i + 3] = value.pixels[i + channel]
-        }
-        const canvas = doc.createElement('canvas')
-        canvas.width = value.width
-        canvas.height = value.height
-        canvas
-          .getContext('2d')
-          .putImageData(
-            new win.ImageData(pixels, value.width, value.height),
-            0,
-            0
-          )
-        return canvas.toDataURL()
-      }
       // Alpha is numeric and bypasses monitor/image color-profile conversion.
-      const x = encodeAlpha(value, 0),
-        y = encodeAlpha(value, 1)
+      const x = encoder.encode(value, 0),
+        y = encoder.encode(value, 1)
       const decode = href => {
         const image = new win.Image()
         image.src = href
         return image.decode()
       }
-      const focus = separated ? encodeAlpha(value, 2) : null
+      const focus = separated ? encoder.encode(value, 2) : null
       field = {
         x,
         y,
@@ -171,13 +160,16 @@ function createNative(root) {
           ...(focus ? [decode(focus)] : []),
         ]),
       }
-      maps.set(key, field)
-      if (maps.size > 48) maps.delete(maps.keys().next().value)
+      maps.set(key, field, value.width, value.height)
     }
-    item.key = key
+    // A resize can return to the same key with an older decode still pending.
+    const request = { key }
+    item.request = request
     try {
       await field.ready
     } catch {
+      maps.deleteIfSame(key, field)
+      if (item.request === request) item.request = null
       return
     }
     if (
@@ -187,7 +179,7 @@ function createNative(root) {
       !element.isConnected ||
       !element.matches(selector) ||
       surfaces.get(element) !== item ||
-      item.key !== key
+      item.request !== request
     )
       return
     applyNativeField(item.filter, field, width, height)
@@ -199,7 +191,6 @@ function createNative(root) {
     )
     element.setAttribute('data-stillframe-native', '')
     element.setAttribute('data-stillframe-ready', '')
-    item.key = key
   }
   function scan() {
     frame = 0
@@ -223,6 +214,7 @@ function createNative(root) {
       }
       update(element)
     }
+    if (!observed.size) releaseFields()
   }
   function schedule() {
     if (!frame && !stopped) frame = win.requestAnimationFrame(scan)
@@ -230,6 +222,12 @@ function createNative(root) {
   const sizes = new win.ResizeObserver(entries => {
     for (const { target } of entries) update(target)
   })
+  function containsObserved(node) {
+    if (observed.has(node)) return true
+    if (!node.childElementCount) return false
+    for (const element of observed) if (node.contains(element)) return true
+    return false
+  }
   const mutations = new win.MutationObserver(records => {
     // Text, carousel classes and canvas readiness don't change the set of
     // lenses. Their geometry is already covered by ResizeObserver. Avoid a
@@ -242,15 +240,18 @@ function createNative(root) {
           element => !element.closest('[data-stillframe-mirror]')
         ))
     for (const record of records) {
-      if (
-        host.contains(record.target) ||
-        record.target.closest?.('[data-stillframe-mirror]')
-      )
-        continue
+      if (host.contains(record.target)) continue
+      // A removed lens may already be inside a mirror when records arrive.
+      for (const node of record.removedNodes)
+        if (containsObserved(node)) {
+          schedule()
+          return
+        }
+      if (record.target.closest?.('[data-stillframe-mirror]')) continue
       const relevant =
         record.type === 'attributes'
           ? observed.has(record.target) || containsSurface(record.target)
-          : [...record.addedNodes, ...record.removedNodes].some(containsSurface)
+          : Array.from(record.addedNodes).some(containsSurface)
       if (relevant) {
         schedule()
         break
@@ -275,7 +276,7 @@ function createNative(root) {
     win.removeEventListener('resize', schedule)
     for (const e of observed) clear(e)
     host.remove()
-    maps.clear()
+    releaseFields()
     layers.stop()
   }
 }

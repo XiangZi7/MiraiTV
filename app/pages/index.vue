@@ -67,7 +67,7 @@ useStructuredData(() => [
 </script>
 
 <template>
-  <div class="home-page">
+  <div class="home-page" data-stillframe-source-root>
     <!-- 页面主题交给 h1，轮播里的作品名是 h2；视觉上由头图承担这一行 -->
     <h1 class="sr-only">{{ site.siteName }} — 在线观看电影、剧集与动漫</h1>
     <UiRequestState
