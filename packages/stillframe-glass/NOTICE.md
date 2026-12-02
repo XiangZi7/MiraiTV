@@ -65,3 +65,28 @@ The native integration encodes its two displacement axes in alpha to avoid
 image color-profile transforms changing the neutral coordinate.
 
 2026-11-24: refreshed from the current local Stillframe working tree, including uncommitted dual-interface navigation refraction, reflection/transmission updates, precise diffusion and SourceAtlas. The provenance manifest records the base commit and byte hashes of this exact snapshot. MiraiTV adapter code remains separate.
+
+2026-11-30: added the local Stillframe working-tree `src/glass/motion/spring.ts`
+as `src/motion/spring.ts`, unchanged byte-for-byte. This is Stillframe's separate
+press/navigation/critical-damping solver; no external reference spring code or
+framework adapter is introduced. Its source hash and snapshot scope are recorded
+in `provenance.json`. JavaScript and declarations are exported through the package
+entry point; optical parameters are unchanged.
+
+2026-12-02: refreshed 38 framework-independent source files from the local
+Stillframe working tree, including its frame planner, cache/contour/filter
+plugins, preset tools and motion scheduler. `currentSources` in provenance.json
+identifies this exact snapshot; it includes uncommitted upstream work. MiraiTV's
+Vue integration and native displacement adapters remain separate.
+
+The upstream source record added on 2026-11-30 and 2026-12-01 describes further
+comparison with martin65536/liquid-glass-webgl at
+`0b90f9fc1cea8c7e59825f9aff1cbb96674b5b80`. It attributes the frame planning,
+continuous contours, inset shadows, strokes, Kawase/progressive filtering and
+layer caching to Stillframe's existing sampling/compositing pipeline, without
+adding the reference project's source or dependency. This migration preserves
+that provenance statement; it is not a new clean-room or legal-clearance claim.
+
+2026-12-02 subsequent refresh: synchronized six changed kernel files and added
+`renderer/pixel-transfer.ts` from the same local Stillframe tree. The current
+39-file manifest supersedes the earlier 38-file snapshot for source hashes.

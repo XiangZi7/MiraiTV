@@ -8,6 +8,17 @@ export declare function diffusionKernel(sigma: number): {
  * 缓存随渲染器释放，最多保留 32 项，防止连续调参无限增长。返回数组只读使用。 */
 export declare class DiffusionKernelCache {
     private entries;
+    private hits;
+    private misses;
+    private evictions;
+    get stats(): {
+        hits: number;
+        misses: number;
+        evictions: number;
+        entries: number;
+        bytes: number;
+        sigmas: number[];
+    };
     get(sigma: number): {
         weights: Float32Array<ArrayBuffer>;
         offsets: Float32Array<ArrayBuffer>;

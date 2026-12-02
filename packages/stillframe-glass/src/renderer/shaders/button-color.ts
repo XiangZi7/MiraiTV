@@ -1,16 +1,17 @@
-import type { Color } from '../optical-types'
+import type { Color } from "../optical-types.js";
 /** 将强调色的色相与捕获图像的明度、色度结合，再叠加着色表面。
  * 无需引入参考实现的运行时，即可匹配其两阶段外观。 */
 export function colorizeButton(rgb: number[], tint: Color): number[] {
   const low = Math.min(...rgb),
-    high = Math.max(...rgb)
-  const tLow = Math.min(...tint.slice(0, 3))
-  const span = Math.max(...tint.slice(0, 3)) - tLow
+    high = Math.max(...rgb);
+  const tLow = Math.min(...tint.slice(0, 3));
+  const span = Math.max(...tint.slice(0, 3)) - tLow;
   return rgb.map((v, i) => {
-    const hue = span > 1e-6 ? low + ((high - low) * (tint[i] - tLow)) / span : v
-    const dyed = v + (hue - v) * tint[3]
-    return dyed * (1 - 0.75 * tint[3]) + tint[i] * 0.75 * tint[3]
-  })
+    const hue =
+      span > 1e-6 ? low + ((high - low) * (tint[i] - tLow)) / span : v;
+    const dyed = v + (hue - v) * tint[3];
+    return dyed * (1 - 0.75 * tint[3]) + tint[i] * 0.75 * tint[3];
+  });
 }
 export const buttonColorGLSL = `
 vec3 accentSurface(vec3 source, vec4 tint) {
@@ -27,4 +28,4 @@ float glassErf(float x) {
   float p=(((((1.061405429*t-1.453152027)*t)+1.421413741)*t-.284496736)*t+.254829592)*t;
   return sign(x)*(1.-p*exp(-a*a));
 }
-`
+`;

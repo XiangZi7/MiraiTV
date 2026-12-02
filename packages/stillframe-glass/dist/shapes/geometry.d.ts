@@ -1,10 +1,6 @@
-export type Rect = {
-    x: number;
-    y: number;
-    width: number;
-    height: number;
-};
-import type { GlassMaterialLevel, GlassSurfaceRole } from '../catalog/material';
+import type { Rect } from "./rect";
+export { intersect, scissorRect, type Rect } from "./rect";
+import type { GlassMaterialLevel, GlassSurfaceRole } from "../catalog/material";
 export type Surface = Rect & {
     clip: Rect;
     radius: number;
@@ -15,5 +11,3 @@ export type Surface = Rect & {
     interactive: boolean;
     accent: [number, number, number];
 };
-export declare function intersect(a: Rect, b: Rect): Rect | null;
-export declare function scissorRect(rect: Rect, width: number, height: number, dpr: number): [number, number, number, number];

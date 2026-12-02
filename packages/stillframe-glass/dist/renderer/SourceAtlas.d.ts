@@ -1,4 +1,4 @@
-import type { Rect } from '../shapes/geometry';
+import type { Rect } from "../shapes/rect.js";
 export type SourceTile = {
     output: Rect;
     world: Rect;

@@ -47,4 +47,4 @@ vec3 clearGlassColor(vec3 color,vec3 optical,vec2 outward,float depth){
   color*=1.-loss-dark;
   return mix(color,vec3(1.),clamp(light,0.,.65));
 }
-`
+`;

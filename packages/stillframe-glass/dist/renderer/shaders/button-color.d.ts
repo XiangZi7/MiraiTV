@@ -1,4 +1,4 @@
-import type { Color } from '../optical-types';
+import type { Color } from "../optical-types.js";
 /** 将强调色的色相与捕获图像的明度、色度结合，再叠加着色表面。
  * 无需引入参考实现的运行时，即可匹配其两阶段外观。 */
 export declare function colorizeButton(rgb: number[], tint: Color): number[];

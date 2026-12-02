@@ -1,7 +1,9 @@
-import { Device } from './device';
-import type { Layer } from './optical-types';
-import { type Rect } from '../shapes/geometry';
-import type { ForegroundFrame, NavigationFrame } from './types';
+import type { GlassInspectionListener } from "../plugin/inspector/types.js";
+import { Device } from "./device.js";
+import { ShapeMaskCache } from "../plugin/geometry/shape-mask-cache.js";
+import { type Layer } from "./optical-types.js";
+import { type Rect } from "../shapes/rect.js";
+import type { ForegroundFrame, NavigationFrame } from "./frame-types.js";
 export declare function clearTransparentOutput(gl: WebGLRenderingContext, width: number, height: number): void;
 export declare function shouldPrecomposeForeground(opaque: boolean, hasForeground: boolean): boolean;
 export type OpticalRendererOptions = {
@@ -15,30 +17,44 @@ export declare class OpticalRenderer {
     private pixelRatio?;
     private options;
     readonly device: Device;
+    readonly maskCache: ShapeMaskCache;
+    private readonly backdropBlurCache;
+    private readonly resultCache;
+    private inspection?;
+    setInspector(listener?: GlassInspectionListener): void;
+    private reportFrame;
     private programs;
+    private readonly surfaceScalars;
     private source;
     private foregroundTexture;
     private foregroundRevision;
-    private targets;
+    private targets?;
     private focused?;
     private dpr;
     private uploaded;
     private disposed;
     private textureLimit;
     private kernels;
-    private navigationTextures?;
+    private navigationTextures;
     private navigationDiffuse?;
     private navigationContent?;
-    private navigationRevision;
+    private navigationEpoch;
+    private navigationInputs?;
     private sourceAtlas;
     private sourceRevision;
     constructor(canvas: HTMLCanvasElement, opaque?: boolean, pixelRatio?: number | undefined, options?: OpticalRendererOptions);
     private resize;
     private shape;
-    /** 中间模糊纹理可能降采样，裁剪必须按实际宽高换算。 */
-    private limitPass;
+    prepareFrame(width: number, height: number, layers: Layer[], pixelRatio?: number | undefined): {
+        hasVisibleLayers: boolean;
+        needsNavigation: boolean;
+        samplingRegions: Rect[] | undefined;
+        draw: (input: TexImageSource, updateSource?: boolean, foreground?: ForegroundFrame, navigation?: NavigationFrame) => void;
+    };
     samplingRegions(width: number, height: number, layers: Layer[]): Rect[] | undefined;
     private diffuseNavigation;
     render(width: number, height: number, input: TexImageSource, layers: Layer[], updateSource?: boolean, foregroundFrame?: ForegroundFrame, navigationFrame?: NavigationFrame): void;
+    private drawFrame;
+    clearOutput(): void;
     dispose(): void;
 }

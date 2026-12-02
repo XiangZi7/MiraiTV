@@ -1,47 +1,36 @@
-import { buttonColorGLSL } from './button-color'
-import { refractionProfile } from './refraction'
-import { clearGlassGLSL } from './clear-glass'
+import { surfaceScalarUniforms } from "../optical-types.js";
+import { outerShadowGLSL } from "../../plugin/optics/outer-shadow.js";
+import { contourGLSL, sampleContourGLSL, edgePaintGLSL } from "../../plugin/geometry/contour-shader.js";
+import { buttonColorGLSL } from "./button-color.js";
+import { refractionProfile } from "./refraction.js";
+import { clearGlassGLSL } from "./clear-glass.js";
 // 平滑厚度场决定表面法线。斯涅尔折射采样
 // 模糊后的场景；固定光源和菲涅耳项赋予边缘曲率。
-const shape = `
-uniform vec4 uBounds; uniform float uRadius; uniform float uDpr;
-vec2 point(){return vec2(gl_FragCoord.x,uResolution.y-gl_FragCoord.y)/uDpr;}
-float distanceToEdge(vec2 p){
-  vec2 halfSize=uBounds.zw*.5;
-  vec2 q=abs(p-uBounds.xy-halfSize)-halfSize+uRadius;
-  return length(max(q,0.))+min(max(q.x,q.y),0.)-uRadius;
+const shape = contourGLSL + sampleContourGLSL + outerShadowGLSL + `
+uniform vec2 uBlurRamp;
+float rampWeight(vec2 p){
+  if(dot(uBlurRamp,uBlurRamp)==0.)return 1.;
+  vec2 local=(p-uBounds.xy)/uBounds.zw-.5;
+  return smoothstep(0.,1.,.5+dot(local,uBlurRamp));
 }
-float coverage(float d){return 1.-smoothstep(-.7/uDpr,.7/uDpr,d);}
-`
+`;
+
 export const surface = `precision highp float;
 uniform sampler2D uSource; uniform sampler2D uDiffuse;
-uniform sampler2D uFocused; uniform float uVolume;
+uniform sampler2D uFocused;
 uniform vec2 uResolution; uniform vec4 uTint; uniform vec4 uGlassTint;
 uniform vec4 uLens; // 厚度、位移、饱和度、反射
-uniform float uDispersion;
+${surfaceScalarUniforms.map(({ uniform }) => `uniform float ${uniform};`).join("\n")}
 uniform float uBackdropGap;
-uniform float uLegibility;
-uniform float uCurvature;
-uniform float uEdgeDepth;
-uniform float uRelief;
-uniform float uEnvironment;
-uniform float uEdgeHighlight;
-uniform float uRimLens;
-uniform float uColorize;
-uniform float uSelection;
-uniform float uContextual;
-uniform float uClarity;
-uniform float uClearGlass;
-uniform float uAdaptiveReflection;
-uniform float uBodyReflection;
-uniform float uEdgeReturn;
-uniform float uSelectionTone;
 uniform sampler2D uNavigationBase; uniform sampler2D uNavigationText;
-uniform vec4 uNavigationBounds; uniform float uNavigationRefraction; uniform float uNavigationContent;
+uniform vec4 uNavigationBounds; uniform float uNavigationContent;
 uniform float uNavigationAtlas;
 ${shape}
+${edgePaintGLSL}
 ${refractionProfile}
 ${buttonColorGLSL}
+uniform vec2 uRimLight;
+uniform vec4 uPressGlow;
 vec3 linearLight(vec3 c){
   return mix(c/12.92,pow((c+.055)/1.055,vec3(2.4)),step(vec3(.04045),c));
 }
@@ -94,18 +83,27 @@ vec4 sampleNavigationRay(NavigationRay path,vec2 uv,vec2 inward,float clarity,fl
 }
 void main(){
   vec2 uv=gl_FragCoord.xy/uResolution;
-  vec2 p=point(); float distance=distanceToEdge(p);
+  vec2 p=point();
   vec4 below=texture2D(uSource,uv);
-  float alpha=coverage(distance);
+  if(uShadowOpacity>=0.){
+    gl_FragColor=mix(below,vec4(uTint.rgb,1.),outerShadowCoverage(p));
+    return;
+  }
+  vec3 field=contourField(p); float distance=field.z;
+  vec4 masks=contourMasks(p,field);
+  float alpha=masks.a*rampWeight(p);
   if(alpha<=0.){gl_FragColor=below;return;}
+  if(dot(uBlurRamp,uBlurRamp)>0.){
+    vec4 blurred=texture2D(uDiffuse,uv);
+    vec4 filterColor=blurred*(1.-uTint.a)+vec4(uTint.rgb*uTint.a,uTint.a);
+    gl_FragColor=mix(below,applyEdgePaint(filterColor,masks),alpha);
+    return;
+  }
   vec2 local=p-uBounds.xy-uBounds.zw*.5;
   vec2 halfSize=uBounds.zw*.5;
-  vec2 corner=max(abs(local)-(halfSize-uRadius),0.);
-  vec2 outward;
-  if(length(corner)>.0001)outward=normalize(corner)*sign(local);
-  else outward=(abs(local.x)-halfSize.x>abs(local.y)-halfSize.y)
-    ?vec2(sign(local.x),0.):vec2(0.,sign(local.y));
-  if(uClearGlass>.5)outward=clearGlassDirection(local,halfSize,uRadius,uEdgeDepth);
+  vec2 outward=field.xy;
+  if(uClearGlass>.5 && uContinuous<.5)outward=clearGlassDirection(local,halfSize,uRadius,uEdgeDepth);
+  outward=worldDirection(outward);
   float rho=clamp(1.+distance/max(1.,min(halfSize.x,halfSize.y)),0.,.995);
   float clarity=clamp(uCurvature,0.,1.)*(.18+.62*rho*rho)*clamp(uClarity,0.,1.);
   float thin=pow(clamp(1.+distance/max(uEdgeDepth,1.),0.,1.),2.);
@@ -156,7 +154,7 @@ void main(){
     vec3 ray=refract(vec3(0.,0.,-1.),normal,1./1.46);
     vec2 shift=ray.xy/max(abs(ray.z),.3)*uLens.y;
     // 浅层主体透镜也会沿胶囊长轴放大。
-    if(uEdgeDepth<=0.) shift-=local*vec2(.07,.12)*uCurvature;
+    if(uEdgeDepth<=0.) shift-=worldDirection(local*vec2(.07,.12))*uCurvature;
     if(uRelief>0.){
       float width=min(uEdgeDepth,min(halfSize.x,halfSize.y)-.5);
       optical=shoulderRay(max(-distance,0.),width,uLens.x,uRelief);
@@ -191,7 +189,7 @@ void main(){
     // 每条边先映射中心，再向源图像分散。因此移动的
     // 文字会同时改变两侧压缩边缘图像的位置。
     float returnWeight=uEdgeReturn*(1.-smoothstep(1.5,4.,depth));
-    vec2 medial=p-outward*(min(halfSize.x,halfSize.y)-depth);
+    vec2 medial=screenPoint()-outward*(min(halfSize.x,halfSize.y)-depth);
     vec2 returnPoint=medial+outward*(depth-.35)*5.5;
     vec2 returnUv=clamp(vec2(returnPoint.x/uResolution.x*uDpr,1.-returnPoint.y/uResolution.y*uDpr),limit,1.-limit);
     // 对压缩像素的覆盖范围积分，避免细线经过
@@ -214,7 +212,7 @@ void main(){
   if(uClearGlass>.5){
     color=clearGlassColor(color,optical,outward,max(-distance,0.));
     float outputAlpha=sampleColor.a+(1.-sampleColor.a)*uTint.a;
-    gl_FragColor=mix(below,vec4(clamp(color,0.,1.)*outputAlpha,outputAlpha),alpha);
+    gl_FragColor=mix(below,applyEdgePaint(color,outputAlpha,masks),alpha);
     return;
   }
   // 弯曲边缘材质更薄，透射更多场景对比度。这是
@@ -345,30 +343,50 @@ void main(){
     float stroke=1.-smoothstep(0.,.8,max(-distance,0.));
     outline=stroke*mix(.08,.34,gradient)*uEdgeHighlight;
   }
+  if(dot(uRimLight,uRimLight)>.0001){
+    float direction=max(0.,dot(outward,normalize(uRimLight)));
+    outline=exp(-max(-distance,0.)/1.25)*direction*uEdgeHighlight;
+  }
+  if(uPressGlow.z>0.){
+    vec2 center=uBounds.xy+uBounds.zw*uPressGlow.xy;
+    float halo=1.-smoothstep(0.,max(1.,min(halfSize.x,halfSize.y)*1.5),length(p-center));
+    color=mix(color,vec3(1.),clamp(halo*uPressGlow.z,0.,1.));
+  }
   if(uRimLens>.5) {
     float depth=max(-distance,0.);
     float band=.5*(glassErf((depth+.9)/.226274)-glassErf((depth-.9)/.226274));
-    float directional=abs(dot(outward,vec2(.70710678)));
+    float directional=dot(uRimLight,uRimLight)>.0001 ? max(0.,dot(outward,normalize(uRimLight))) : abs(dot(outward,vec2(.70710678)));
     // 镜面高光在着色后叠加，避免蓝色染上边缘。
     color+=vec3(1.4*band*directional*uEdgeHighlight);
   } else color=mix(color,vec3(1.),outline);
   outputAlpha=max(outputAlpha,outline);
-  gl_FragColor=mix(below,vec4(clamp(color,0.,1.)*outputAlpha,outputAlpha),alpha);
-}`
+  gl_FragColor=mix(below,applyEdgePaint(color,outputAlpha,masks),alpha);
+}`;
 export const mask = `precision highp float;
 uniform sampler2D uSource; uniform vec2 uResolution;
 ${shape}
 void main(){
-  float a=coverage(distanceToEdge(point()));
+  vec2 p=point();
+  float a=uShadowOpacity>=0.?outerShadowCoverage(p):contourMasks(p,contourField(p)).a*rampWeight(p);
   gl_FragColor=vec4(a);
-}`
+}`;
 
 export const present = `precision highp float;
 uniform sampler2D uSource; uniform sampler2D uMask; uniform sampler2D uForeground;
+uniform sampler2D uBackdrop;
 uniform vec2 uResolution;
 void main(){
   vec2 uv=gl_FragCoord.xy/uResolution;
-  vec4 body=texture2D(uSource,uv)*texture2D(uMask,uv).a;
+  float covered=texture2D(uMask,uv).a;
+  vec4 body=vec4(0.);
+  if(covered>0.){
+    body=texture2D(uSource,uv);
+    // The surface pass already mixed the glass with the uncovered backdrop.
+    // Remove that backdrop before the window compositor adds the real page.
+    if(covered<1.)body-=texture2D(uBackdrop,uv)*(1.-covered);
+    body.a=clamp(body.a,0.,covered);
+    body.rgb=clamp(body.rgb,vec3(0.),vec3(body.a));
+  }
   vec4 foreground=texture2D(uForeground,uv);
   gl_FragColor=foreground+body*(1.-foreground.a);
-}`
+}`;

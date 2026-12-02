@@ -16,11 +16,12 @@ export declare class Device {
     private disposed;
     constructor(canvas: HTMLCanvasElement);
     compile(fragment: string): WebGLProgram;
-    texture(): WebGLTexture;
+    texture(placeholder?: "rgba" | "luminance"): WebGLTexture;
     target(width: number, height: number): BufferTarget;
     release(target: BufferTarget): void;
     uniform(p: WebGLProgram, key: string): WebGLUniformLocation;
     use(p: WebGLProgram, out: BufferTarget | null, source: WebGLTexture): void;
+    drawCalls: number;
     draw(): void;
     dispose(): void;
 }

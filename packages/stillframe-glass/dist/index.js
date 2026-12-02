@@ -1,218 +1,158 @@
 /* StillFrame optical kernel. See ../NOTICE.md and ../provenance.json. */
 
-// packages/stillframe-glass/src/context/options.ts
-function glassContextOptions(overlay) {
+// packages/stillframe-glass/src/renderer/pixel-transfer.ts
+function copyTargetRegion(gl, source, destination, [x, y, width, height], destinationX = 0, destinationY = 0) {
+  gl.bindFramebuffer(gl.FRAMEBUFFER, source.framebuffer);
+  gl.activeTexture(gl.TEXTURE0);
+  gl.bindTexture(gl.TEXTURE_2D, destination.texture);
+  gl.copyTexSubImage2D(gl.TEXTURE_2D, 0, destinationX, destinationY, x, y, width, height);
+}
+function withImageUnpack(gl, upload) {
+  gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
+  gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
+  try {
+    upload();
+  } finally {
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+  }
+}
+function uploadImageTexture(gl, unit, texture, source) {
+  gl.activeTexture(unit);
+  gl.bindTexture(gl.TEXTURE_2D, texture);
+  withImageUnpack(gl, () => {
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
+  });
+}
+
+// packages/stillframe-glass/src/plugin/geometry/transform.ts
+function rotatedBounds(bounds, radians = 0) {
+  if (!radians) return bounds;
+  const c = Math.abs(Math.cos(radians)), s = Math.abs(Math.sin(radians));
+  const width = c * bounds.width + s * bounds.height;
+  const height = s * bounds.width + c * bounds.height;
   return {
-    alpha: overlay,
-    antialias: false,
-    depth: false,
-    stencil: false,
-    powerPreference: "low-power",
-    // 渲染器由事件驱动。在指针、滚动和点击触发的重绘
-    // 之间保留最后一个完整帧，避免合成器某一帧
-    // 暴露空白的默认帧缓冲区。
-    preserveDrawingBuffer: true
+    x: bounds.x + (bounds.width - width) / 2,
+    y: bounds.y + (bounds.height - height) / 2,
+    width,
+    height
+  };
+}
+var shapeTransformGLSL = `
+uniform vec2 uShapeRotation; // cos and sin of the clockwise angle
+vec2 localDirection(vec2 direction) {
+  return vec2(dot(direction, uShapeRotation), dot(direction, vec2(-uShapeRotation.y, uShapeRotation.x)));
+}
+vec2 worldDirection(vec2 direction) {
+  return vec2(dot(direction, vec2(uShapeRotation.x, -uShapeRotation.y)), dot(direction, uShapeRotation.yx));
+}
+vec2 screenPoint(){return vec2(gl_FragCoord.x,uResolution.y-gl_FragCoord.y)/uDpr;}
+vec2 point(){
+  if(uShapeRotation.x==1. && uShapeRotation.y==0.)return screenPoint();
+  vec2 center=uBounds.xy+.5*uBounds.zw;
+  return center+localDirection(screenPoint()-center);
+}
+`;
+
+// packages/stillframe-glass/src/renderer/optical-types.ts
+var surfaceScalarDefaults = {
+  /** 相对于曲面漫射采样，保留的清晰细节比例。 */
+  clarity: 1,
+  /** 菜单使用独立透明材质，其他控件保留原有光学路径。 */
+  clearGlass: 0,
+  /** 随材质调整反射中性光，而非源像素。 */
+  adaptiveReflection: 0,
+  /** 负值表示保留与吸收关联的旧版反射。 */
+  bodyReflection: -1,
+  /** 弯曲边缘内部，由背景生成的压缩回映图像。 */
+  edgeReturn: 0,
+  /** 将彩色透射与薄层表面漫射分开处理。 */
+  volume: 0,
+  /** 导航玻璃双界面光路，既支持分层背景，也支持合成背景。 */
+  navigationRefraction: 0,
+  /** 用于紧凑控件的细轮廓高光，不在内部形成斜面。 */
+  edgeHighlight: 0,
+  /** 紧凑圆形控件边缘轮廓，独立于导航栏光学参数。 */
+  rimLens: 0,
+  /** 先替换色相，再叠加强调色层，而非使用均匀 RGBA。 */
+  colorize: 0,
+  /** 导航使用蓝、红折射率差 nF - nC；其他控件沿用其材质采样强度。 */
+  dispersion: 0.025,
+  /** 0 表示光学透射；1 表示适合浅色文字的深色漫射材质。 */
+  legibility: 0,
+  /** 连续凸形截面，而非带斜边的平板。 */
+  curvature: 0,
+  /** 正值将折射限制在边缘内侧指定像素范围。 */
+  edgeDepth: 0,
+  /** 正值表示以 CSS 像素为单位的三次肩部高度，以厚度为基础光程。 */
+  relief: 0,
+  /** 紧凑悬浮控件的定向环境反射。 */
+  environment: 0,
+  /** 位于透射托盘上方、可自适应的前景胶囊。 */
+  selection: 0,
+  /** 由托盘整体环境决定局部高光透射。 */
+  contextual: 0,
+  /** 统一选中色调，绝不反转背景中单条线条。 */
+  selectionTone: 0
+};
+var surfaceScalarUniforms = Object.keys(surfaceScalarDefaults).map(
+  (field) => ({ field, uniform: `u${field[0].toUpperCase()}${field.slice(1)}` })
+);
+function layer(bounds, options = {}) {
+  return {
+    ...surfaceScalarDefaults,
+    bounds,
+    radius: Math.min(bounds.width, bounds.height) / 2,
+    blur: 2.5,
+    thickness: 9,
+    bend: 11,
+    tint: [1, 1, 1, 0.1],
+    glassTint: [0, 0, 0, 0],
+    saturation: 1.12,
+    reflection: 0.38,
+    ...options
   };
 }
 
-// packages/stillframe-glass/src/renderer/shaders/passes.ts
-var vertex = `attribute vec2 aPosition;
-void main(){gl_Position=vec4(aPosition,0.0,1.0);}`;
-var copy = `precision highp float;
-uniform sampler2D uSource; uniform vec2 uResolution;
-void main(){gl_FragColor=texture2D(uSource,gl_FragCoord.xy/uResolution);}`;
-var diffusion = `precision highp float;
-uniform sampler2D uSource; uniform vec2 uResolution; uniform vec2 uStep;
-uniform float uWeights[13]; uniform float uOffsets[13];
-void main(){vec2 uv=gl_FragCoord.xy/uResolution;vec4 sum=texture2D(uSource,uv)*uWeights[0];
-${Array.from({ length: 12 }, (_, n) => {
-  const i = n + 1;
-  return `sum+=(texture2D(uSource,uv+uStep*uOffsets[${i}])+texture2D(uSource,uv-uStep*uOffsets[${i}]))*uWeights[${i}];`;
-}).join("\n")}
-gl_FragColor=sum;}`;
-var weights = Array.from({ length: 13 }, (_, i) => Math.exp(-0.5 * ((i - 6) / 2) ** 2));
-var total = weights.reduce((a, b) => a + b, 0);
-var blur = `precision highp float;
-uniform sampler2D uSource; uniform vec2 uResolution; uniform vec2 uStep;
-void main(){vec2 uv=gl_FragCoord.xy/uResolution;vec4 sum=vec4(0.);
-${weights.map((v, i) => `sum+=texture2D(uSource,uv+uStep*${((i - 6) / 2).toFixed(1)})*${(v / total).toFixed(9)};`).join("\n")}
-gl_FragColor=sum;}`;
-
-// packages/stillframe-glass/src/renderer/device.ts
-var Device = class {
-  constructor(canvas) {
-    this.canvas = canvas;
-    const gl = canvas.getContext("webgl", glassContextOptions(true));
-    if (!gl) throw new Error("WebGL unavailable");
-    this.gl = gl;
-    this.quad = gl.createBuffer();
-    if (!this.quad) throw new Error("Cannot allocate vertex buffer");
-    gl.bindBuffer(gl.ARRAY_BUFFER, this.quad);
-    gl.bufferData(
-      gl.ARRAY_BUFFER,
-      new Float32Array([-1, -1, 3, -1, -1, 3]),
-      gl.STATIC_DRAW
-    );
-  }
-  canvas;
-  gl;
-  textures = /* @__PURE__ */ new Set();
-  framebuffers = /* @__PURE__ */ new Set();
-  programs = /* @__PURE__ */ new Set();
-  locations = /* @__PURE__ */ new Map();
-  attributes = /* @__PURE__ */ new Map();
-  quad;
-  disposed = false;
-  compile(fragment) {
-    const gl = this.gl, p = gl.createProgram(), shaders = [];
-    if (!p) throw new Error("Cannot allocate program");
-    try {
-      for (const [kind, code] of [
-        [gl.VERTEX_SHADER, vertex],
-        [gl.FRAGMENT_SHADER, fragment]
-      ]) {
-        const s = gl.createShader(kind);
-        if (!s) throw new Error("Cannot allocate shader");
-        shaders.push(s);
-        gl.shaderSource(s, code);
-        gl.compileShader(s);
-        if (!gl.getShaderParameter(s, gl.COMPILE_STATUS))
-          throw new Error(gl.getShaderInfoLog(s) ?? "Shader compilation failed");
-        gl.attachShader(p, s);
-      }
-      gl.linkProgram(p);
-      if (!gl.getProgramParameter(p, gl.LINK_STATUS))
-        throw new Error(gl.getProgramInfoLog(p) ?? "Program link failed");
-      this.programs.add(p);
-      this.attributes.set(p, gl.getAttribLocation(p, "aPosition"));
-      return p;
-    } catch (e) {
-      gl.deleteProgram(p);
-      throw e;
-    } finally {
-      shaders.forEach((s) => gl.deleteShader(s));
-    }
-  }
-  texture() {
-    const gl = this.gl, t = gl.createTexture();
-    if (!t) throw new Error("Cannot allocate texture");
-    this.textures.add(t);
-    gl.bindTexture(gl.TEXTURE_2D, t);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-    return t;
-  }
-  target(width, height) {
-    const gl = this.gl, tex = this.texture(), fbo = gl.createFramebuffer();
-    if (!fbo) throw new Error("Cannot allocate framebuffer");
-    this.framebuffers.add(fbo);
-    gl.bindTexture(gl.TEXTURE_2D, tex);
-    gl.texImage2D(
-      gl.TEXTURE_2D,
-      0,
-      gl.RGBA,
-      width,
-      height,
-      0,
-      gl.RGBA,
-      gl.UNSIGNED_BYTE,
-      null
-    );
-    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
-    gl.framebufferTexture2D(
-      gl.FRAMEBUFFER,
-      gl.COLOR_ATTACHMENT0,
-      gl.TEXTURE_2D,
-      tex,
-      0
-    );
-    if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE)
-      throw new Error("Incomplete framebuffer");
-    return { texture: tex, framebuffer: fbo, width, height };
-  }
-  release(target) {
-    if (this.textures.delete(target.texture))
-      this.gl.deleteTexture(target.texture);
-    if (this.framebuffers.delete(target.framebuffer))
-      this.gl.deleteFramebuffer(target.framebuffer);
-  }
-  uniform(p, key) {
-    let cache = this.locations.get(p);
-    if (!cache) {
-      cache = /* @__PURE__ */ new Map();
-      this.locations.set(p, cache);
-    }
-    if (!cache.has(key)) cache.set(key, this.gl.getUniformLocation(p, key));
-    return cache.get(key);
-  }
-  use(p, out, source) {
-    const gl = this.gl;
-    gl.bindFramebuffer(gl.FRAMEBUFFER, out?.framebuffer ?? null);
-    gl.viewport(
-      0,
-      0,
-      out?.width ?? this.canvas.width,
-      out?.height ?? this.canvas.height
-    );
-    gl.useProgram(p);
-    gl.bindBuffer(gl.ARRAY_BUFFER, this.quad);
-    const pos = this.attributes.get(p);
-    gl.enableVertexAttribArray(pos);
-    gl.vertexAttribPointer(pos, 2, gl.FLOAT, false, 0, 0);
-    gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D, source);
-    gl.uniform1i(this.uniform(p, "uSource"), 0);
-    gl.uniform2f(
-      this.uniform(p, "uResolution"),
-      out?.width ?? this.canvas.width,
-      out?.height ?? this.canvas.height
-    );
-  }
-  draw() {
-    this.gl.drawArrays(this.gl.TRIANGLES, 0, 3);
-  }
-  dispose() {
-    if (this.disposed) return;
-    this.disposed = true;
-    const gl = this.gl;
-    gl.useProgram(null);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    gl.bindBuffer(gl.ARRAY_BUFFER, null);
-    for (const unit of [0, 1, 2, 3, 4].map((index) => gl.TEXTURE0 + index)) {
-      gl.activeTexture(unit);
-      gl.bindTexture(gl.TEXTURE_2D, null);
-    }
-    this.textures.forEach((t) => gl.deleteTexture(t));
-    this.framebuffers.forEach((f) => gl.deleteFramebuffer(f));
-    this.programs.forEach((p) => gl.deleteProgram(p));
-    gl.deleteBuffer(this.quad);
-    this.textures.clear();
-    this.framebuffers.clear();
-    this.programs.clear();
-    this.locations.clear();
-    this.attributes.clear();
-  }
-};
-
-// packages/stillframe-glass/src/renderer/shaders/button-color.ts
-var buttonColorGLSL = `
-vec3 accentSurface(vec3 source, vec4 tint) {
-  float lo=min(source.r,min(source.g,source.b));
-  float hi=max(source.r,max(source.g,source.b));
-  float tlo=min(tint.r,min(tint.g,tint.b));
-  float span=max(tint.r,max(tint.g,tint.b))-tlo;
-  vec3 hue=span>.000001 ? vec3(lo)+(hi-lo)*(tint.rgb-tlo)/span : source;
-  return mix(mix(source,hue,tint.a),tint.rgb,.75*tint.a);
+// packages/stillframe-glass/src/plugin/optics/outer-shadow.ts
+function outerShadowBounds(bounds, [x, y, blur2, spread]) {
+  const pad = Math.max(0, 3 * blur2 + spread);
+  return {
+    x: bounds.x + x - pad,
+    y: bounds.y + y - pad,
+    width: bounds.width + 2 * pad,
+    height: bounds.height + 2 * pad
+  };
 }
-// \u9AD8\u65AF\u51FD\u6570\u7684\u5E73\u6ED1\u79EF\u5206\uFF0C\u7528\u4E8E\u8FC7\u6EE4\u72ED\u7A84\u7684\u955C\u9762\u9AD8\u5149\u5E26\u3002
-float glassErf(float x) {
-  float a=abs(x); float t=1./(1.+.3275911*a);
-  float p=(((((1.061405429*t-1.453152027)*t)+1.421413741)*t-.284496736)*t+.254829592)*t;
-  return sign(x)*(1.-p*exp(-a*a));
+var outerShadowGLSL = `
+uniform vec4 uOuterShadow;
+uniform float uShadowOpacity;
+float outerShadowCoverage(vec2 p) {
+  vec3 caster = contourField(p);
+  vec2 shifted = p - localDirection(uOuterShadow.xy);
+  vec3 shadow = contourField(shifted);
+  float exclusion = 1. - edgeCoverage(p, caster, 0.);
+  float blurred = uOuterShadow.z == 0. ?
+    edgeCoverage(shifted, shadow, -uOuterShadow.w) :
+    1. - smoothstep(-3. * uOuterShadow.z, 3. * uOuterShadow.z, shadow.z - uOuterShadow.w);
+  return blurred * exclusion * uShadowOpacity;
 }
 `;
+
+// packages/stillframe-glass/src/shapes/rect.ts
+function intersect(a, b) {
+  const x = Math.max(a.x, b.x), y = Math.max(a.y, b.y);
+  const width = Math.min(a.x + a.width, b.x + b.width) - x;
+  const height = Math.min(a.y + a.height, b.y + b.height) - y;
+  return width > 0 && height > 0 ? { x, y, width, height } : null;
+}
+function scissorRect(rect, width, height, dpr) {
+  const left = Math.max(0, Math.floor(rect.x * dpr));
+  const right = Math.min(Math.round(width * dpr), Math.ceil((rect.x + rect.width) * dpr));
+  const bottom = Math.max(0, Math.floor((height - rect.y - rect.height) * dpr));
+  const top = Math.min(Math.round(height * dpr), Math.ceil((height - rect.y) * dpr));
+  return [left, bottom, Math.max(0, right - left), Math.max(0, top - bottom)];
+}
 
 // packages/stillframe-glass/src/renderer/shaders/refraction.ts
 var navigationBackdropGap = 0.38;
@@ -273,6 +213,671 @@ vec3 shoulderRay(float depth,float width,float base,float relief){
 }
 `;
 
+// packages/stillframe-glass/src/renderer/render-regions.ts
+function paddedRegion(bounds, padding, width, height) {
+  return intersect(
+    {
+      x: bounds.x - padding,
+      y: bounds.y - padding,
+      width: bounds.width + padding * 2,
+      height: bounds.height + padding * 2
+    },
+    { x: 0, y: 0, width, height }
+  );
+}
+function layerOutputRegion(value, width, height, dpr) {
+  if (value.bounds.width <= 0 || value.bounds.height <= 0) return null;
+  const shape2 = rotatedBounds(value.bounds, value.rotation);
+  const extent = value.outerShadow ? outerShadowBounds(shape2, value.outerShadow) : shape2;
+  const bounds = paddedRegion(extent, 1 / dpr, width, height);
+  return bounds && value.clip ? intersect(bounds, value.clip) : bounds;
+}
+function layerSamplePadding(value) {
+  const half = Math.min(value.bounds.width, value.bounds.height) / 2;
+  let shift = Math.abs(value.bend) / 0.3;
+  if (value.edgeDepth <= 0)
+    shift += Math.max(value.bounds.width * 0.035, value.bounds.height * 0.06) * Math.max(0, Math.min(1, value.curvature));
+  if (value.relief > 0) shift = (Math.max(0, value.thickness) + value.relief) / 0.3;
+  if (value.rimLens > 0.5) shift = Math.abs(value.bend);
+  if (value.navigationRefraction > 0.5) {
+    shift += (value.backdropGap ?? value.bounds.height * navigationBackdropGap) / 0.3;
+  } else shift *= 1 + Math.abs(value.dispersion);
+  if (value.edgeReturn > 0 && value.relief <= 0) shift = Math.max(shift, half + 28);
+  return shift + 2;
+}
+function targetScissor(rect, width, height, targetWidth, targetHeight) {
+  const left = Math.max(0, Math.floor(rect.x * targetWidth / width));
+  const right = Math.min(targetWidth, Math.ceil((rect.x + rect.width) * targetWidth / width));
+  const bottom = Math.max(0, Math.floor((height - rect.y - rect.height) * targetHeight / height));
+  const top = Math.min(targetHeight, Math.ceil((height - rect.y) * targetHeight / height));
+  return [left, bottom, Math.max(0, right - left), Math.max(0, top - bottom)];
+}
+function mergeRenderRegions(regions) {
+  const result = [];
+  for (const region of regions) {
+    let bounds = { ...region };
+    for (let i = 0; i < result.length; ) {
+      const other = result[i];
+      if (!intersect(bounds, other)) {
+        i++;
+        continue;
+      }
+      const x = Math.min(bounds.x, other.x), y = Math.min(bounds.y, other.y);
+      bounds = {
+        x,
+        y,
+        width: Math.max(bounds.x + bounds.width, other.x + other.width) - x,
+        height: Math.max(bounds.y + bounds.height, other.y + other.height) - y
+      };
+      result.splice(i, 1);
+      i = 0;
+    }
+    result.push(bounds);
+  }
+  return result;
+}
+
+// packages/stillframe-glass/src/plugin/cache/backdrop-blur-cache.ts
+var maxBytes = 2 * 1024 * 1024;
+var BackdropBlurCache = class {
+  tiles = /* @__PURE__ */ new Map();
+  generation = 0;
+  source = -1;
+  hits = 0;
+  misses = 0;
+  evictions = 0;
+  bytes = 0;
+  get stats() {
+    return {
+      entries: this.tiles.size,
+      hits: this.hits,
+      misses: this.misses,
+      evictions: this.evictions,
+      bytes: this.bytes
+    };
+  }
+  get latestTile() {
+    const entry = [...this.tiles].at(-1);
+    if (!entry) return;
+    const [id, tile] = entry;
+    return {
+      key: `backdrop:${tile.generation}`,
+      width: tile.target.width,
+      height: tile.target.height,
+      getFramebuffer: () => this.tiles.get(id) === tile ? tile.target.framebuffer : void 0
+    };
+  }
+  plan(device, frame2, source, layers) {
+    const stable = source === this.source;
+    this.source = source;
+    if (!stable || frame2.fullFrame) this.clear(device);
+    const active = new Set(
+      frame2.passes.flatMap(
+        ({ layer: layer2 }) => layer2.cacheBackdrop && layer2.cacheId ? [layer2.cacheId] : []
+      )
+    );
+    for (const id of this.tiles.keys()) if (!active.has(id)) this.remove(device, id);
+    if (!active.size || !stable || frame2.fullFrame) return;
+    const { width, height, blurWidth, blurHeight } = frame2.grid;
+    return frame2.passes.map((pass, index) => {
+      const { layer: layer2, blur: blur2, read } = pass;
+      if (!layer2.cacheBackdrop || !layer2.cacheId || !blur2?.region || !read) return;
+      const dependencies = layers.backdropDependencies(index);
+      if (dependencies === void 0) return;
+      const area = targetScissor(blur2.region, width, height, blurWidth, blurHeight);
+      const bytes = area[2] * area[3] * 4;
+      if (bytes === 0 || bytes > maxBytes) return;
+      return {
+        id: layer2.cacheId,
+        signature: JSON.stringify([
+          frame2.grid,
+          dependencies,
+          area,
+          layer2.blur,
+          blur2.kernel,
+          blur2.offsets,
+          blur2.passes
+        ]),
+        area
+      };
+    });
+  }
+  restore(device, key, target) {
+    const tile = this.tiles.get(key.id);
+    if (!tile || tile.signature !== key.signature) {
+      this.misses++;
+      return false;
+    }
+    this.tiles.delete(key.id);
+    this.tiles.set(key.id, tile);
+    const [x, y, width, height] = key.area;
+    copyTargetRegion(device.gl, tile.target, target, [0, 0, width, height], x, y);
+    this.hits++;
+    return true;
+  }
+  capture(device, key, source) {
+    this.remove(device, key.id);
+    const [, , width, height] = key.area;
+    const bytes = width * height * 4;
+    while (this.tiles.size && (this.tiles.size >= 8 || this.bytes + bytes > maxBytes)) {
+      this.remove(device, this.tiles.keys().next().value);
+      this.evictions++;
+    }
+    let target;
+    try {
+      target = device.target(width, height);
+    } catch {
+      return;
+    }
+    try {
+      copyTargetRegion(device.gl, source, target, key.area);
+    } catch (error) {
+      device.release(target);
+      throw error;
+    }
+    this.tiles.set(key.id, { generation: ++this.generation, signature: key.signature, target });
+    this.bytes += bytes;
+  }
+  remove(device, id) {
+    const tile = this.tiles.get(id);
+    if (!tile) return;
+    this.tiles.delete(id);
+    this.bytes -= tile.target.width * tile.target.height * 4;
+    device.release(tile.target);
+  }
+  clear(device) {
+    for (const id of this.tiles.keys()) this.remove(device, id);
+  }
+};
+
+// packages/stillframe-glass/src/plugin/filters/blur-effects.ts
+var blurAxes = {
+  up: [0, -1],
+  down: [0, 1],
+  left: [-1, 0],
+  right: [1, 0]
+};
+function kawaseOffsets(sigma, quality = "auto") {
+  if (!Number.isFinite(sigma) || sigma <= 0) throw new RangeError("Expected positive blur radius");
+  const count = quality === "fast" ? 2 : Math.min(6, Math.max(2, Math.ceil(sigma / 4)));
+  const weights2 = Array.from({ length: count }, (_, i) => i + 0.5);
+  const normalization = sigma / Math.hypot(...weights2);
+  return weights2.map((weight) => weight * normalization);
+}
+var kawase = `precision highp float;
+uniform sampler2D uSource;
+uniform vec2 uStep;
+uniform vec2 uResolution;
+void main() {
+  vec2 uv = gl_FragCoord.xy / uResolution;
+  vec2 diagonal = vec2(uStep.x, -uStep.y);
+  gl_FragColor = 0.25 * (texture2D(uSource, uv + uStep) + texture2D(uSource, uv - uStep)
+                       + texture2D(uSource, uv + diagonal) + texture2D(uSource, uv - diagonal));
+}`;
+function progressiveBlurLayer(bounds, options) {
+  return layer(bounds, {
+    progressiveBlur: options.direction,
+    blurAlgorithm: options.blurAlgorithm ?? "gaussian",
+    blur: options.blur,
+    radius: options.cornerRadius ?? 0,
+    tint: options.tint ?? [0, 0, 0, 0],
+    clarity: 0,
+    bend: 0,
+    thickness: 0,
+    dispersion: 0,
+    reflection: 0
+  });
+}
+
+// packages/stillframe-glass/src/context/options.ts
+function glassContextOptions(overlay) {
+  return {
+    alpha: overlay,
+    antialias: false,
+    depth: false,
+    stencil: false,
+    powerPreference: "low-power",
+    // 渲染器由事件驱动。在指针、滚动和点击触发的重绘
+    // 之间保留最后一个完整帧，避免合成器某一帧
+    // 暴露空白的默认帧缓冲区。
+    preserveDrawingBuffer: true
+  };
+}
+
+// packages/stillframe-glass/src/renderer/shaders/passes.ts
+var vertex = `attribute vec2 aPosition;
+void main(){gl_Position=vec4(aPosition,0.0,1.0);}`;
+var copy = `precision highp float;
+uniform sampler2D uSource; uniform vec2 uResolution;
+void main(){gl_FragColor=texture2D(uSource,gl_FragCoord.xy/uResolution);}`;
+var diffusion = `precision highp float;
+uniform sampler2D uSource; uniform vec2 uResolution; uniform vec2 uStep;
+uniform float uWeights[13]; uniform float uOffsets[13];
+void main(){vec2 uv=gl_FragCoord.xy/uResolution;vec4 sum=texture2D(uSource,uv)*uWeights[0];
+${Array.from({ length: 12 }, (_, n) => {
+  const i = n + 1;
+  return `sum+=(texture2D(uSource,uv+uStep*uOffsets[${i}])+texture2D(uSource,uv-uStep*uOffsets[${i}]))*uWeights[${i}];`;
+}).join("\n")}
+gl_FragColor=sum;}`;
+var weights = Array.from({ length: 13 }, (_, i) => Math.exp(-0.5 * ((i - 6) / 2) ** 2));
+var total = weights.reduce((a, b) => a + b, 0);
+var blur = `precision highp float;
+uniform sampler2D uSource; uniform vec2 uResolution; uniform vec2 uStep;
+void main(){vec2 uv=gl_FragCoord.xy/uResolution;vec4 sum=vec4(0.);
+${weights.map((v, i) => `sum+=texture2D(uSource,uv+uStep*${((i - 6) / 2).toFixed(1)})*${(v / total).toFixed(9)};`).join("\n")}
+gl_FragColor=sum;}`;
+
+// packages/stillframe-glass/src/renderer/device.ts
+var Device = class {
+  constructor(canvas) {
+    this.canvas = canvas;
+    const gl = canvas.getContext("webgl", glassContextOptions(true));
+    if (!gl) throw new Error("WebGL unavailable");
+    this.gl = gl;
+    this.quad = gl.createBuffer();
+    if (!this.quad) throw new Error("Cannot allocate vertex buffer");
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.quad);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+  }
+  canvas;
+  gl;
+  textures = /* @__PURE__ */ new Set();
+  framebuffers = /* @__PURE__ */ new Set();
+  programs = /* @__PURE__ */ new Set();
+  locations = /* @__PURE__ */ new Map();
+  attributes = /* @__PURE__ */ new Map();
+  quad;
+  disposed = false;
+  compile(fragment) {
+    const gl = this.gl, p = gl.createProgram(), shaders = [];
+    if (!p) throw new Error("Cannot allocate program");
+    try {
+      for (const [kind, code] of [
+        [gl.VERTEX_SHADER, vertex],
+        [gl.FRAGMENT_SHADER, fragment]
+      ]) {
+        const s = gl.createShader(kind);
+        if (!s) throw new Error("Cannot allocate shader");
+        shaders.push(s);
+        gl.shaderSource(s, code);
+        gl.compileShader(s);
+        if (!gl.getShaderParameter(s, gl.COMPILE_STATUS))
+          throw new Error(gl.getShaderInfoLog(s) ?? "Shader compilation failed");
+        gl.attachShader(p, s);
+      }
+      gl.linkProgram(p);
+      if (!gl.getProgramParameter(p, gl.LINK_STATUS))
+        throw new Error(gl.getProgramInfoLog(p) ?? "Program link failed");
+      this.programs.add(p);
+      this.attributes.set(p, gl.getAttribLocation(p, "aPosition"));
+      return p;
+    } catch (e) {
+      gl.deleteProgram(p);
+      throw e;
+    } finally {
+      shaders.forEach((s) => gl.deleteShader(s));
+    }
+  }
+  texture(placeholder) {
+    const gl = this.gl, t = gl.createTexture();
+    if (!t) throw new Error("Cannot allocate texture");
+    this.textures.add(t);
+    gl.bindTexture(gl.TEXTURE_2D, t);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    if (placeholder) {
+      const format2 = placeholder === "rgba" ? gl.RGBA : gl.LUMINANCE;
+      gl.texImage2D(gl.TEXTURE_2D, 0, format2, 1, 1, 0, format2, gl.UNSIGNED_BYTE, null);
+    }
+    return t;
+  }
+  target(width, height) {
+    const gl = this.gl, tex = this.texture(), fbo = gl.createFramebuffer();
+    if (!fbo) {
+      this.textures.delete(tex);
+      gl.deleteTexture(tex);
+      throw new Error("Cannot allocate framebuffer");
+    }
+    this.framebuffers.add(fbo);
+    const target = { texture: tex, framebuffer: fbo, width, height };
+    try {
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+      if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE)
+        throw new Error("Incomplete framebuffer");
+      return target;
+    } catch (error) {
+      this.release(target);
+      throw error;
+    }
+  }
+  release(target) {
+    if (this.textures.delete(target.texture)) this.gl.deleteTexture(target.texture);
+    if (this.framebuffers.delete(target.framebuffer)) this.gl.deleteFramebuffer(target.framebuffer);
+  }
+  uniform(p, key) {
+    let cache = this.locations.get(p);
+    if (!cache) {
+      cache = /* @__PURE__ */ new Map();
+      this.locations.set(p, cache);
+    }
+    if (!cache.has(key)) cache.set(key, this.gl.getUniformLocation(p, key));
+    return cache.get(key);
+  }
+  use(p, out, source) {
+    const gl = this.gl;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, out?.framebuffer ?? null);
+    gl.viewport(0, 0, out?.width ?? this.canvas.width, out?.height ?? this.canvas.height);
+    gl.useProgram(p);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.quad);
+    const pos = this.attributes.get(p);
+    gl.enableVertexAttribArray(pos);
+    gl.vertexAttribPointer(pos, 2, gl.FLOAT, false, 0, 0);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, source);
+    gl.uniform1i(this.uniform(p, "uSource"), 0);
+    gl.uniform2f(
+      this.uniform(p, "uResolution"),
+      out?.width ?? this.canvas.width,
+      out?.height ?? this.canvas.height
+    );
+  }
+  drawCalls = 0;
+  draw() {
+    this.drawCalls++;
+    this.gl.drawArrays(this.gl.TRIANGLES, 0, 3);
+  }
+  dispose() {
+    if (this.disposed) return;
+    this.disposed = true;
+    const gl = this.gl;
+    gl.useProgram(null);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.bindBuffer(gl.ARRAY_BUFFER, null);
+    for (const unit of [0, 1, 2, 3, 4, 5].map((index) => gl.TEXTURE0 + index)) {
+      gl.activeTexture(unit);
+      gl.bindTexture(gl.TEXTURE_2D, null);
+    }
+    this.textures.forEach((t) => gl.deleteTexture(t));
+    this.framebuffers.forEach((f) => gl.deleteFramebuffer(f));
+    this.programs.forEach((p) => gl.deleteProgram(p));
+    gl.deleteBuffer(this.quad);
+    this.textures.clear();
+    this.framebuffers.clear();
+    this.programs.clear();
+    this.locations.clear();
+    this.attributes.clear();
+  }
+};
+
+// packages/stillframe-glass/src/plugin/geometry/contour.ts
+function contourRadius({ bounds, radius }) {
+  return Math.max(0, Math.min(radius, bounds.width / 2, bounds.height / 2));
+}
+
+// packages/stillframe-glass/src/plugin/geometry/shape-mask-cache.ts
+var transparent = new Float32Array(4);
+function needsMask(layer2) {
+  if (layer2.outerShadow || layer2.rotation) return false;
+  return layer2.cornerProfile === "continuous" || (layer2.strokeWidth ?? 0) > 0 && (layer2.strokeColor?.[3] ?? 0) > 0 || (layer2.insetShadowColor?.[3] ?? 0) > 0;
+}
+function tileGeometry(layer2, dpr) {
+  const b = layer2.bounds;
+  const x = b.x * dpr, y = b.y * dpr;
+  const phaseX = x - Math.floor(x), phaseY = y - Math.floor(y);
+  const width = Math.ceil(phaseX + b.width * dpr), height = Math.ceil(phaseY + b.height * dpr);
+  const key = [
+    dpr,
+    b.width,
+    b.height,
+    phaseX,
+    phaseY,
+    contourRadius(layer2),
+    layer2.cornerProfile ?? "circular",
+    layer2.strokeWidth ?? 0,
+    layer2.insetShadowBlur ?? 0,
+    layer2.insetShadowSpread ?? 0,
+    layer2.insetShadowOffset?.[0] ?? 0,
+    layer2.insetShadowOffset?.[1] ?? 0
+  ].join("/");
+  return { key, phaseX, phaseY, width, height };
+}
+function setField(device, program, layer2, dpr, x, y) {
+  const gl = device.gl;
+  const u = (name) => device.uniform(program, name);
+  const [offsetX, offsetY] = layer2.insetShadowOffset ?? [0, 0];
+  gl.uniform4f(u("uBounds"), x, y, layer2.bounds.width, layer2.bounds.height);
+  gl.uniform1f(u("uDpr"), dpr);
+  gl.uniform1f(u("uRadius"), contourRadius(layer2));
+  const angle = layer2.rotation ?? 0;
+  gl.uniform2f(u("uShapeRotation"), Math.cos(angle), Math.sin(angle));
+  gl.uniform1f(u("uContinuous"), Number(layer2.cornerProfile === "continuous"));
+  gl.uniform1f(u("uStrokeWidth"), Math.max(0, layer2.strokeWidth ?? 0));
+  gl.uniform1f(u("uShadowBlur"), Math.max(0, layer2.insetShadowBlur ?? 0));
+  gl.uniform1f(u("uShadowSpread"), layer2.insetShadowSpread ?? 0);
+  gl.uniform4f(u("uShadowOffset"), offsetX, offsetY, 0, 0);
+}
+function bindContour(device, program, layer2, dpr, tile) {
+  const gl = device.gl;
+  const u = (name) => device.uniform(program, name);
+  const { x, y } = layer2.bounds;
+  setField(device, program, layer2, dpr, x, y);
+  gl.uniform4fv(u("uStrokeColor"), layer2.strokeColor ?? transparent);
+  gl.uniform4fv(u("uInsetShadowColor"), layer2.insetShadowColor ?? transparent);
+  gl.uniform4f(u("uMaskFrame"), Math.floor(x * dpr), Math.floor(y * dpr), tile?.width ?? 0, tile?.height ?? 0);
+  gl.uniform1i(u("uShapeMask"), tile ? 5 : 0);
+  if (tile) {
+    gl.activeTexture(gl.TEXTURE0 + 5);
+    gl.bindTexture(gl.TEXTURE_2D, tile.texture);
+  }
+}
+var ShapeMaskCache = class {
+  constructor(maxEntries = 32, maxBytes2 = 8 * 1024 * 1024) {
+    this.maxEntries = maxEntries;
+    this.maxBytes = maxBytes2;
+  }
+  maxEntries;
+  maxBytes;
+  tiles = /* @__PURE__ */ new Map();
+  hits = 0;
+  misses = 0;
+  evictions = 0;
+  bypasses = 0;
+  bytes = 0;
+  get stats() {
+    return {
+      hits: this.hits,
+      misses: this.misses,
+      evictions: this.evictions,
+      bypasses: this.bypasses,
+      entries: this.tiles.size,
+      bytes: this.bytes
+    };
+  }
+  get inspectionTiles() {
+    return Array.from(this.tiles, ([key, { width, height }]) => ({
+      key,
+      width,
+      height,
+      getFramebuffer: () => this.tiles.get(key)?.framebuffer
+    }));
+  }
+  peek(layer2, dpr) {
+    if (needsMask(layer2)) return this.tiles.get(tileGeometry(layer2, dpr).key);
+  }
+  prepare(device, program, source, layer2, dpr, textureLimit) {
+    if (!needsMask(layer2)) return;
+    const { key, width, height, phaseX, phaseY } = tileGeometry(layer2, dpr);
+    const existing = this.tiles.get(key);
+    if (existing) {
+      this.hits++;
+      this.tiles.delete(key);
+      this.tiles.set(key, existing);
+      return existing;
+    }
+    const bytes = width * height * 4;
+    if (this.maxEntries <= 0 || bytes > this.maxBytes || width > textureLimit || height > textureLimit || !(width > 0 && height > 0)) {
+      this.bypasses++;
+      return;
+    }
+    this.misses++;
+    while (this.tiles.size >= this.maxEntries || this.bytes + bytes > this.maxBytes) {
+      const oldest = this.tiles.entries().next().value;
+      this.tiles.delete(oldest[0]);
+      const tile2 = oldest[1];
+      device.release(tile2);
+      this.bytes -= tile2.width * tile2.height * 4;
+      this.evictions++;
+    }
+    const tile = device.target(width, height);
+    try {
+      const gl = device.gl;
+      gl.disable(gl.SCISSOR_TEST);
+      gl.disable(gl.BLEND);
+      device.use(program, tile, source);
+      setField(device, program, layer2, dpr, phaseX / dpr, phaseY / dpr);
+      device.draw();
+    } catch (error) {
+      device.release(tile);
+      throw error;
+    }
+    this.tiles.set(key, tile);
+    this.bytes += bytes;
+    return tile;
+  }
+  clear(device) {
+    for (const tile of this.tiles.values()) device.release(tile);
+    this.tiles.clear();
+    this.bytes = 0;
+  }
+};
+
+// packages/stillframe-glass/src/plugin/geometry/contour-shader.ts
+var contourGLSL = `
+uniform vec4 uBounds;
+uniform float uRadius, uDpr, uContinuous;
+uniform float uStrokeWidth, uShadowBlur, uShadowSpread;
+uniform vec4 uShadowOffset;
+${shapeTransformGLSL}
+vec3 contourField(vec2 p){
+  vec2 halfSize=uBounds.zw*.5;
+  vec2 local=p-uBounds.xy-halfSize;
+  vec2 q=abs(local)-halfSize+uRadius;
+  vec2 corner=max(q,0.);
+  if(uContinuous>.5 && uRadius>0. && min(q.x,q.y)>0.){
+    // Closest point on x^3+y^3=r^3 in one octant. Its tangent is (-t^2,1).
+    float major=max(q.x,q.y),minor=min(q.x,q.y);
+    float lo=0.,hi=1.,fLo=minor,fHi=minor-major;
+    for(int i=0;i<8;i++){
+      float t=.5*(lo+hi);
+      float a=uRadius*pow(1.+t*t*t,-1./3.);
+      float f=minor-major*t*t-a*t*(1.-t);
+      if(f>0.){lo=t;fLo=f;}else{hi=t;fHi=f;}
+    }
+    float t=lo+(hi-lo)*fLo/max(fLo-fHi,1e-12);
+    float a=uRadius*pow(1.+t*t*t,-1./3.);
+    vec2 n=normalize(vec2(1.,t*t));
+    float d=dot(vec2(major,minor)-a*vec2(1.,t),n);
+    return vec3((q.x>=q.y?n:n.yx)*sign(local),d);
+  }
+  float len=length(corner);
+  vec2 n=len>.0001 ? corner/len : (q.x>q.y?vec2(1.,0.):vec2(0.,1.));
+  return vec3(n*sign(local),len+min(max(q.x,q.y),0.)-uRadius);
+}
+// Area cut off a square pixel by the contour's local tangent.
+float edgeCoverage(vec2 p,vec3 field,float inset){
+  float pixels=(field.z+inset)*uDpr;
+  if(abs(pixels)>=.707107)return pixels<0.?1.:0.;
+  if(uRadius==0. && uShapeRotation.x==1. && uShapeRotation.y==0.){
+    vec2 halfSize=uBounds.zw*.5;
+    vec2 local=abs(p-uBounds.xy-halfSize);
+    halfSize=max(halfSize-inset,0.);
+    vec2 hi=(halfSize-local)*uDpr+.5,lo=(-halfSize-local)*uDpr+.5;
+    vec2 span=clamp(hi,0.,1.)-clamp(lo,0.,1.);
+    return span.x*span.y;
+  }
+  vec2 n=abs(worldDirection(field.xy));
+  float major=max(n.x,n.y),minor=min(n.x,n.y);
+  if(minor<.0001)return clamp(.5-pixels,0.,1.);
+  float tip=max(.5*(major+minor)-abs(pixels),0.);
+  float area=tip<minor?tip*tip/(2.*major*minor):(tip-.5*minor)/major;
+  return pixels<0.?1.-area:area;
+}
+vec4 analyticMasks(vec2 p,vec3 field){
+  float cover=edgeCoverage(p,field,0.);
+  float stroke=0.,shadow=0.;
+  if(cover>0.){
+    // Store the stroke as a fraction of the covered area. The surface applies
+    // silhouette coverage once when compositing with the backdrop.
+    if(uStrokeWidth>0.)stroke=1.-edgeCoverage(p,field,uStrokeWidth)/cover;
+    if(uShadowBlur>0. || uShadowSpread!=0. || any(notEqual(uShadowOffset.xy,vec2(0.)))){
+      vec2 hole=p-uShadowOffset.xy;
+      vec3 shifted=field;
+      if(any(notEqual(uShadowOffset.xy,vec2(0.))))shifted=contourField(hole);
+      if(uShadowBlur>0.){
+        float halfWidth=max(2.*uShadowBlur,.5/uDpr);
+        shadow=smoothstep(-halfWidth,halfWidth,shifted.z+uShadowSpread);
+      }else shadow=1.-edgeCoverage(hole,shifted,uShadowSpread);
+    }
+  }
+  // Keep signed distance within +/- 8 CSS px in the mask's spare channel.
+  float distanceBand=clamp(.5+field.z/16.,0.,1.);
+  return vec4(clamp(stroke,0.,1.),shadow,distanceBand,cover);
+}
+`;
+var shapeMaskTile = `precision highp float;
+uniform vec2 uResolution;
+${contourGLSL}
+void main(){
+  vec2 p=point();
+  gl_FragColor=analyticMasks(p,contourField(p));
+}`;
+var sampleContourGLSL = `
+uniform sampler2D uShapeMask;
+uniform vec4 uMaskFrame;
+vec4 contourMasks(vec2 p,vec3 field){
+  if(uMaskFrame.z>0.){
+    vec2 uv=(p*uDpr-uMaskFrame.xy)/uMaskFrame.zw;
+    if(any(lessThan(uv,vec2(0.))) || any(greaterThanEqual(uv,vec2(1.))))return vec4(0.);
+    return texture2D(uShapeMask,vec2(uv.x,1.-uv.y));
+  }
+  return analyticMasks(p,field);
+}
+`;
+var edgePaintGLSL = `
+uniform vec4 uStrokeColor,uInsetShadowColor;
+vec4 applyEdgePaint(vec4 base,vec4 masks){
+  float shadow=uInsetShadowColor.a*masks.g;
+  base=mix(base,vec4(uInsetShadowColor.rgb,1.),shadow);
+  return mix(base,vec4(uStrokeColor.rgb,1.),uStrokeColor.a*masks.r);
+}
+vec4 applyEdgePaint(vec3 color,float alpha,vec4 masks){
+  return applyEdgePaint(vec4(clamp(color,0.,1.)*alpha,alpha),masks);
+}
+`;
+
+// packages/stillframe-glass/src/renderer/shaders/button-color.ts
+var buttonColorGLSL = `
+vec3 accentSurface(vec3 source, vec4 tint) {
+  float lo=min(source.r,min(source.g,source.b));
+  float hi=max(source.r,max(source.g,source.b));
+  float tlo=min(tint.r,min(tint.g,tint.b));
+  float span=max(tint.r,max(tint.g,tint.b))-tlo;
+  vec3 hue=span>.000001 ? vec3(lo)+(hi-lo)*(tint.rgb-tlo)/span : source;
+  return mix(mix(source,hue,tint.a),tint.rgb,.75*tint.a);
+}
+// \u9AD8\u65AF\u51FD\u6570\u7684\u5E73\u6ED1\u79EF\u5206\uFF0C\u7528\u4E8E\u8FC7\u6EE4\u72ED\u7A84\u7684\u955C\u9762\u9AD8\u5149\u5E26\u3002
+float glassErf(float x) {
+  float a=abs(x); float t=1./(1.+.3275911*a);
+  float p=(((((1.061405429*t-1.453152027)*t)+1.421413741)*t-.284496736)*t+.254829592)*t;
+  return sign(x)*(1.-p*exp(-a*a));
+}
+`;
+
 // packages/stillframe-glass/src/renderer/shaders/clear-glass.ts
 var clearGlassGLSL = `
 vec3 clearGlassRay(float depth,float width,float base,float relief){
@@ -323,45 +928,30 @@ vec3 clearGlassColor(vec3 color,vec3 optical,vec2 outward,float depth){
 `;
 
 // packages/stillframe-glass/src/renderer/shaders/surface.ts
-var shape = `
-uniform vec4 uBounds; uniform float uRadius; uniform float uDpr;
-vec2 point(){return vec2(gl_FragCoord.x,uResolution.y-gl_FragCoord.y)/uDpr;}
-float distanceToEdge(vec2 p){
-  vec2 halfSize=uBounds.zw*.5;
-  vec2 q=abs(p-uBounds.xy-halfSize)-halfSize+uRadius;
-  return length(max(q,0.))+min(max(q.x,q.y),0.)-uRadius;
+var shape = contourGLSL + sampleContourGLSL + outerShadowGLSL + `
+uniform vec2 uBlurRamp;
+float rampWeight(vec2 p){
+  if(dot(uBlurRamp,uBlurRamp)==0.)return 1.;
+  vec2 local=(p-uBounds.xy)/uBounds.zw-.5;
+  return smoothstep(0.,1.,.5+dot(local,uBlurRamp));
 }
-float coverage(float d){return 1.-smoothstep(-.7/uDpr,.7/uDpr,d);}
 `;
 var surface = `precision highp float;
 uniform sampler2D uSource; uniform sampler2D uDiffuse;
-uniform sampler2D uFocused; uniform float uVolume;
+uniform sampler2D uFocused;
 uniform vec2 uResolution; uniform vec4 uTint; uniform vec4 uGlassTint;
 uniform vec4 uLens; // \u539A\u5EA6\u3001\u4F4D\u79FB\u3001\u9971\u548C\u5EA6\u3001\u53CD\u5C04
-uniform float uDispersion;
+${surfaceScalarUniforms.map(({ uniform }) => `uniform float ${uniform};`).join("\n")}
 uniform float uBackdropGap;
-uniform float uLegibility;
-uniform float uCurvature;
-uniform float uEdgeDepth;
-uniform float uRelief;
-uniform float uEnvironment;
-uniform float uEdgeHighlight;
-uniform float uRimLens;
-uniform float uColorize;
-uniform float uSelection;
-uniform float uContextual;
-uniform float uClarity;
-uniform float uClearGlass;
-uniform float uAdaptiveReflection;
-uniform float uBodyReflection;
-uniform float uEdgeReturn;
-uniform float uSelectionTone;
 uniform sampler2D uNavigationBase; uniform sampler2D uNavigationText;
-uniform vec4 uNavigationBounds; uniform float uNavigationRefraction; uniform float uNavigationContent;
+uniform vec4 uNavigationBounds; uniform float uNavigationContent;
 uniform float uNavigationAtlas;
 ${shape}
+${edgePaintGLSL}
 ${refractionProfile}
 ${buttonColorGLSL}
+uniform vec2 uRimLight;
+uniform vec4 uPressGlow;
 vec3 linearLight(vec3 c){
   return mix(c/12.92,pow((c+.055)/1.055,vec3(2.4)),step(vec3(.04045),c));
 }
@@ -414,18 +1004,27 @@ vec4 sampleNavigationRay(NavigationRay path,vec2 uv,vec2 inward,float clarity,fl
 }
 void main(){
   vec2 uv=gl_FragCoord.xy/uResolution;
-  vec2 p=point(); float distance=distanceToEdge(p);
+  vec2 p=point();
   vec4 below=texture2D(uSource,uv);
-  float alpha=coverage(distance);
+  if(uShadowOpacity>=0.){
+    gl_FragColor=mix(below,vec4(uTint.rgb,1.),outerShadowCoverage(p));
+    return;
+  }
+  vec3 field=contourField(p); float distance=field.z;
+  vec4 masks=contourMasks(p,field);
+  float alpha=masks.a*rampWeight(p);
   if(alpha<=0.){gl_FragColor=below;return;}
+  if(dot(uBlurRamp,uBlurRamp)>0.){
+    vec4 blurred=texture2D(uDiffuse,uv);
+    vec4 filterColor=blurred*(1.-uTint.a)+vec4(uTint.rgb*uTint.a,uTint.a);
+    gl_FragColor=mix(below,applyEdgePaint(filterColor,masks),alpha);
+    return;
+  }
   vec2 local=p-uBounds.xy-uBounds.zw*.5;
   vec2 halfSize=uBounds.zw*.5;
-  vec2 corner=max(abs(local)-(halfSize-uRadius),0.);
-  vec2 outward;
-  if(length(corner)>.0001)outward=normalize(corner)*sign(local);
-  else outward=(abs(local.x)-halfSize.x>abs(local.y)-halfSize.y)
-    ?vec2(sign(local.x),0.):vec2(0.,sign(local.y));
-  if(uClearGlass>.5)outward=clearGlassDirection(local,halfSize,uRadius,uEdgeDepth);
+  vec2 outward=field.xy;
+  if(uClearGlass>.5 && uContinuous<.5)outward=clearGlassDirection(local,halfSize,uRadius,uEdgeDepth);
+  outward=worldDirection(outward);
   float rho=clamp(1.+distance/max(1.,min(halfSize.x,halfSize.y)),0.,.995);
   float clarity=clamp(uCurvature,0.,1.)*(.18+.62*rho*rho)*clamp(uClarity,0.,1.);
   float thin=pow(clamp(1.+distance/max(uEdgeDepth,1.),0.,1.),2.);
@@ -476,7 +1075,7 @@ void main(){
     vec3 ray=refract(vec3(0.,0.,-1.),normal,1./1.46);
     vec2 shift=ray.xy/max(abs(ray.z),.3)*uLens.y;
     // \u6D45\u5C42\u4E3B\u4F53\u900F\u955C\u4E5F\u4F1A\u6CBF\u80F6\u56CA\u957F\u8F74\u653E\u5927\u3002
-    if(uEdgeDepth<=0.) shift-=local*vec2(.07,.12)*uCurvature;
+    if(uEdgeDepth<=0.) shift-=worldDirection(local*vec2(.07,.12))*uCurvature;
     if(uRelief>0.){
       float width=min(uEdgeDepth,min(halfSize.x,halfSize.y)-.5);
       optical=shoulderRay(max(-distance,0.),width,uLens.x,uRelief);
@@ -511,7 +1110,7 @@ void main(){
     // \u6BCF\u6761\u8FB9\u5148\u6620\u5C04\u4E2D\u5FC3\uFF0C\u518D\u5411\u6E90\u56FE\u50CF\u5206\u6563\u3002\u56E0\u6B64\u79FB\u52A8\u7684
     // \u6587\u5B57\u4F1A\u540C\u65F6\u6539\u53D8\u4E24\u4FA7\u538B\u7F29\u8FB9\u7F18\u56FE\u50CF\u7684\u4F4D\u7F6E\u3002
     float returnWeight=uEdgeReturn*(1.-smoothstep(1.5,4.,depth));
-    vec2 medial=p-outward*(min(halfSize.x,halfSize.y)-depth);
+    vec2 medial=screenPoint()-outward*(min(halfSize.x,halfSize.y)-depth);
     vec2 returnPoint=medial+outward*(depth-.35)*5.5;
     vec2 returnUv=clamp(vec2(returnPoint.x/uResolution.x*uDpr,1.-returnPoint.y/uResolution.y*uDpr),limit,1.-limit);
     // \u5BF9\u538B\u7F29\u50CF\u7D20\u7684\u8986\u76D6\u8303\u56F4\u79EF\u5206\uFF0C\u907F\u514D\u7EC6\u7EBF\u7ECF\u8FC7
@@ -534,7 +1133,7 @@ void main(){
   if(uClearGlass>.5){
     color=clearGlassColor(color,optical,outward,max(-distance,0.));
     float outputAlpha=sampleColor.a+(1.-sampleColor.a)*uTint.a;
-    gl_FragColor=mix(below,vec4(clamp(color,0.,1.)*outputAlpha,outputAlpha),alpha);
+    gl_FragColor=mix(below,applyEdgePaint(color,outputAlpha,masks),alpha);
     return;
   }
   // \u5F2F\u66F2\u8FB9\u7F18\u6750\u8D28\u66F4\u8584\uFF0C\u900F\u5C04\u66F4\u591A\u573A\u666F\u5BF9\u6BD4\u5EA6\u3002\u8FD9\u662F
@@ -665,57 +1264,59 @@ void main(){
     float stroke=1.-smoothstep(0.,.8,max(-distance,0.));
     outline=stroke*mix(.08,.34,gradient)*uEdgeHighlight;
   }
+  if(dot(uRimLight,uRimLight)>.0001){
+    float direction=max(0.,dot(outward,normalize(uRimLight)));
+    outline=exp(-max(-distance,0.)/1.25)*direction*uEdgeHighlight;
+  }
+  if(uPressGlow.z>0.){
+    vec2 center=uBounds.xy+uBounds.zw*uPressGlow.xy;
+    float halo=1.-smoothstep(0.,max(1.,min(halfSize.x,halfSize.y)*1.5),length(p-center));
+    color=mix(color,vec3(1.),clamp(halo*uPressGlow.z,0.,1.));
+  }
   if(uRimLens>.5) {
     float depth=max(-distance,0.);
     float band=.5*(glassErf((depth+.9)/.226274)-glassErf((depth-.9)/.226274));
-    float directional=abs(dot(outward,vec2(.70710678)));
+    float directional=dot(uRimLight,uRimLight)>.0001 ? max(0.,dot(outward,normalize(uRimLight))) : abs(dot(outward,vec2(.70710678)));
     // \u955C\u9762\u9AD8\u5149\u5728\u7740\u8272\u540E\u53E0\u52A0\uFF0C\u907F\u514D\u84DD\u8272\u67D3\u4E0A\u8FB9\u7F18\u3002
     color+=vec3(1.4*band*directional*uEdgeHighlight);
   } else color=mix(color,vec3(1.),outline);
   outputAlpha=max(outputAlpha,outline);
-  gl_FragColor=mix(below,vec4(clamp(color,0.,1.)*outputAlpha,outputAlpha),alpha);
+  gl_FragColor=mix(below,applyEdgePaint(color,outputAlpha,masks),alpha);
 }`;
 var mask = `precision highp float;
 uniform sampler2D uSource; uniform vec2 uResolution;
 ${shape}
 void main(){
-  float a=coverage(distanceToEdge(point()));
+  vec2 p=point();
+  float a=uShadowOpacity>=0.?outerShadowCoverage(p):contourMasks(p,contourField(p)).a*rampWeight(p);
   gl_FragColor=vec4(a);
 }`;
 var present = `precision highp float;
 uniform sampler2D uSource; uniform sampler2D uMask; uniform sampler2D uForeground;
+uniform sampler2D uBackdrop;
 uniform vec2 uResolution;
 void main(){
   vec2 uv=gl_FragCoord.xy/uResolution;
-  vec4 body=texture2D(uSource,uv)*texture2D(uMask,uv).a;
+  float covered=texture2D(uMask,uv).a;
+  vec4 body=vec4(0.);
+  if(covered>0.){
+    body=texture2D(uSource,uv);
+    // The surface pass already mixed the glass with the uncovered backdrop.
+    // Remove that backdrop before the window compositor adds the real page.
+    if(covered<1.)body-=texture2D(uBackdrop,uv)*(1.-covered);
+    body.a=clamp(body.a,0.,covered);
+    body.rgb=clamp(body.rgb,vec3(0.),vec3(body.a));
+  }
   vec4 foreground=texture2D(uForeground,uv);
   gl_FragColor=foreground+body*(1.-foreground.a);
 }`;
-
-// packages/stillframe-glass/src/shapes/geometry.ts
-function intersect(a, b) {
-  const x = Math.max(a.x, b.x), y = Math.max(a.y, b.y);
-  const width = Math.min(a.x + a.width, b.x + b.width) - x;
-  const height = Math.min(a.y + a.height, b.y + b.height) - y;
-  return width > 0 && height > 0 ? { x, y, width, height } : null;
-}
-function scissorRect(rect, width, height, dpr) {
-  const left = Math.max(0, Math.floor(rect.x * dpr));
-  const right = Math.min(Math.round(width * dpr), Math.ceil((rect.x + rect.width) * dpr));
-  const bottom = Math.max(0, Math.floor((height - rect.y - rect.height) * dpr));
-  const top = Math.min(Math.round(height * dpr), Math.ceil((height - rect.y) * dpr));
-  return [left, bottom, Math.max(0, right - left), Math.max(0, top - bottom)];
-}
 
 // packages/stillframe-glass/src/renderer/diffusion.ts
 function diffusionKernel(sigma) {
   if (!Number.isFinite(sigma) || sigma <= 0 || sigma > 8)
     throw new RangeError("Paired diffusion supports physical sigma in (0, 8]");
   const radius = Math.ceil(sigma * 3);
-  const raw = Array.from(
-    { length: radius + 1 },
-    (_, i) => Math.exp(-0.5 * (i / sigma) ** 2)
-  );
+  const raw = Array.from({ length: radius + 1 }, (_, i) => Math.exp(-0.5 * (i / sigma) ** 2));
   const sum = raw[0] + 2 * raw.slice(1).reduce((a, b) => a + b, 0);
   const weights2 = new Float32Array(13), offsets = new Float32Array(13);
   weights2[0] = raw[0] / sum;
@@ -728,12 +1329,27 @@ function diffusionKernel(sigma) {
 }
 var DiffusionKernelCache = class {
   entries = /* @__PURE__ */ new Map();
+  hits = 0;
+  misses = 0;
+  evictions = 0;
+  get stats() {
+    let bytes = 0;
+    for (const entry of this.entries.values()) bytes += entry.weights.byteLength + entry.offsets.byteLength;
+    return { hits: this.hits, misses: this.misses, evictions: this.evictions, entries: this.entries.size, bytes, sigmas: [...this.entries.keys()] };
+  }
   get(sigma) {
-    const kernel = this.entries.get(sigma) ?? diffusionKernel(sigma);
+    let kernel = this.entries.get(sigma);
+    if (kernel) this.hits++;
+    else {
+      kernel = diffusionKernel(sigma);
+      this.misses++;
+    }
     this.entries.delete(sigma);
     this.entries.set(sigma, kernel);
-    if (this.entries.size > 32)
+    if (this.entries.size > 32) {
       this.entries.delete(this.entries.keys().next().value);
+      this.evictions++;
+    }
     return kernel;
   }
   clear() {
@@ -741,9 +1357,7 @@ var DiffusionKernelCache = class {
   }
 };
 function diffusionPlan(sigmaX, sigmaY) {
-  if (![sigmaX, sigmaY].every(
-    (value) => Number.isFinite(value) && value > 0 && value <= 16
-  ))
+  if (![sigmaX, sigmaY].every((value) => Number.isFinite(value) && value > 0 && value <= 16))
     throw new RangeError("Dense diffusion supports physical sigma in (0, 16]");
   const passes = Math.ceil((Math.max(sigmaX, sigmaY) / 8) ** 2);
   return {
@@ -753,95 +1367,251 @@ function diffusionPlan(sigmaX, sigmaY) {
   };
 }
 
-// packages/stillframe-glass/src/renderer/render-regions.ts
-function paddedRegion(bounds, padding, width, height) {
-  return intersect(
-    {
-      x: bounds.x - padding,
-      y: bounds.y - padding,
-      width: bounds.width + padding * 2,
-      height: bounds.height + padding * 2
-    },
-    { x: 0, y: 0, width, height }
-  );
-}
-function layerOutputRegion(value, width, height, dpr) {
-  if (value.bounds.width <= 0 || value.bounds.height <= 0) return null;
-  const bounds = paddedRegion(value.bounds, 1 / dpr, width, height);
-  return bounds && value.clip ? intersect(bounds, value.clip) : bounds;
-}
-function layerSamplePadding(value) {
-  const half = Math.min(value.bounds.width, value.bounds.height) / 2;
-  let shift = Math.abs(value.bend) / 0.3;
-  if (value.edgeDepth <= 0)
-    shift += Math.max(value.bounds.width * 0.035, value.bounds.height * 0.06) * Math.max(0, Math.min(1, value.curvature));
-  if (value.relief > 0)
-    shift = (Math.max(0, value.thickness) + value.relief) / 0.3;
-  if (value.rimLens > 0.5) shift = Math.abs(value.bend);
-  if (value.navigationRefraction > 0.5) {
-    shift += (value.backdropGap ?? value.bounds.height * navigationBackdropGap) / 0.3;
-  } else shift *= 1 + Math.abs(value.dispersion);
-  if (value.edgeReturn > 0 && value.relief <= 0)
-    shift = Math.max(shift, half + 28);
-  return shift + 2;
-}
-function targetScissor(rect, width, height, targetWidth, targetHeight) {
-  const left = Math.max(0, Math.floor(rect.x * targetWidth / width));
-  const right = Math.min(
+// packages/stillframe-glass/src/renderer/frame-plan.ts
+function frameGrid(width, height, pixelRatio, limit) {
+  const longest = Math.max(width, height);
+  const compact = width * height <= 16e4 && longest <= 960;
+  const dpr = Math.min(pixelRatio, compact ? 2 : 1.5, limit / longest);
+  const targetWidth = Math.max(1, Math.round(width * dpr));
+  const targetHeight = Math.max(1, Math.round(height * dpr));
+  const scale = Math.min(1, 960 / longest, limit / longest);
+  return {
+    width,
+    height,
+    dpr,
     targetWidth,
-    Math.ceil((rect.x + rect.width) * targetWidth / width)
-  );
-  const bottom = Math.max(
-    0,
-    Math.floor((height - rect.y - rect.height) * targetHeight / height)
-  );
-  const top = Math.min(
     targetHeight,
-    Math.ceil((height - rect.y) * targetHeight / height)
-  );
-  return [left, bottom, Math.max(0, right - left), Math.max(0, top - bottom)];
+    blurWidth: compact ? targetWidth : Math.max(1, Math.ceil(width * scale)),
+    blurHeight: compact ? targetHeight : Math.max(1, Math.ceil(height * scale))
+  };
 }
-function layerReadRegion(value, width, height, dpr, targetWidth, targetHeight, dense) {
-  const scaleX = targetWidth / width, scaleY = targetHeight / height;
+function planLayerSampling(layer2, grid) {
+  const { width, height, dpr, blurWidth, blurHeight } = grid;
+  const bounds = rotatedBounds(layer2.bounds, layer2.rotation);
+  if (layer2.outerShadow)
+    return { read: paddedRegion(outerShadowBounds(bounds, layer2.outerShadow), 2 / dpr, width, height) };
+  const expand = (padding) => paddedRegion(bounds, padding, width, height);
+  const opticalPadding = layerSamplePadding(layer2) * (layer2.rotation ? Math.SQRT2 : 1);
+  const baseRead = opticalPadding + 2 / dpr;
+  if (!(layer2.blur > 0.01)) return { read: expand(baseRead) };
+  const scaleX = blurWidth / width, scaleY = blurHeight / height;
   const texel = Math.max(1 / scaleX, 1 / scaleY);
-  let padding = layerSamplePadding(value) + 2 / dpr;
-  if (value.blur > 0.01) {
-    const sigma = value.blur * dpr;
-    const plan = dense && value.clarity < 1 && sigma <= 16 ? diffusionPlan(sigma, sigma) : void 0;
-    const passes = plan?.passes ?? 1;
-    const support = plan ? Math.max(
-      Math.ceil(3 * plan.sigmaX) / scaleX,
-      Math.ceil(3 * plan.sigmaY) / scaleY
-    ) : 3 * value.blur;
-    padding += 2 * passes * support + (4 * passes + 3) * texel;
-    if (value.volume > 0) padding += 7.2 + 8 * texel;
+  const dense = blurWidth === grid.targetWidth && blurHeight === grid.targetHeight;
+  const sigma = layer2.blur * dpr;
+  const offsets = layer2.blurAlgorithm === "kawase" ? kawaseOffsets(layer2.blur, layer2.blurQuality) : void 0;
+  const kernel = !offsets && layer2.blurQuality !== "fast" && dense && layer2.clarity < 1 && sigma <= 16 ? diffusionPlan(sigma, sigma) : void 0;
+  const passes = offsets?.length ?? kernel?.passes ?? 1;
+  const support = kernel ? Math.max(Math.ceil(3 * kernel.sigmaX) / scaleX, Math.ceil(3 * kernel.sigmaY) / scaleY) : 3 * layer2.blur;
+  const footprint = offsets ? offsets.reduce((sum, step) => sum + step, 0) : passes * support;
+  const margin = footprint + passes * 2 * texel;
+  const blur2 = { offsets, kernel, passes, region: expand(opticalPadding + margin + texel) };
+  let filterRead = 2 * margin + 3 * texel;
+  let focus;
+  if (layer2.volume > 0) {
+    const focusSigma = 1.2;
+    const margin2 = 3 * focusSigma + 4 * texel;
+    focus = {
+      region: expand(opticalPadding + margin2),
+      sigmaX: Math.min(8, focusSigma * scaleX),
+      sigmaY: Math.min(8, focusSigma * scaleY)
+    };
+    filterRead = Math.max(filterRead, 2 * margin2);
   }
-  return paddedRegion(value.bounds, padding, width, height);
+  return { read: expand(baseRead + filterRead), blur: blur2, focus };
 }
-function mergeRenderRegions(regions) {
-  const result = [];
-  for (const region of regions) {
-    let bounds = { ...region };
-    for (let i = 0; i < result.length; ) {
-      const other = result[i];
-      if (!intersect(bounds, other)) {
-        i++;
-        continue;
-      }
-      const x = Math.min(bounds.x, other.x), y = Math.min(bounds.y, other.y);
-      bounds = {
-        x,
-        y,
-        width: Math.max(bounds.x + bounds.width, other.x + other.width) - x,
-        height: Math.max(bounds.y + bounds.height, other.y + other.height) - y
-      };
-      result.splice(i, 1);
-      i = 0;
+function planOpticalFrame(grid, layers, opaque, fullFrame) {
+  const { width, height, dpr } = grid;
+  const viewport = { x: 0, y: 0, width, height };
+  const passes = layers.flatMap((layer2) => {
+    if (layer2.bounds.width <= 0 || layer2.bounds.height <= 0) return [];
+    const output = fullFrame ? intersect(layer2.clip ?? viewport, viewport) : layerOutputRegion(layer2, width, height, dpr);
+    if (!output) return [];
+    const usesNavigation = layer2.navigationRefraction > 0.5 && layer2.backdropGap === void 0;
+    return [{ layer: layer2, output, usesNavigation, ...planLayerSampling(layer2, grid) }];
+  });
+  const outputs = mergeRenderRegions(passes.map((pass) => pass.output));
+  const samplingRegions = opaque || fullFrame ? void 0 : mergeRenderRegions(passes.flatMap(({ read }) => read ? [read] : []));
+  const needsNavigation = passes.some((pass) => pass.usesNavigation);
+  return { grid, viewport, passes, outputs, samplingRegions, needsNavigation, fullFrame };
+}
+
+// packages/stillframe-glass/src/renderer/frame-targets.ts
+function allocateTargets(device, build) {
+  const pending2 = [];
+  try {
+    return build((width, height) => {
+      const target = device.target(width, height);
+      pending2.push(target);
+      return target;
+    });
+  } catch (error) {
+    pending2.forEach((target) => device.release(target));
+    throw error;
+  }
+}
+function createWindowTargets(device, grid, opaque) {
+  const { targetWidth, targetHeight, blurWidth, blurHeight } = grid;
+  return allocateTargets(device, (target) => ({
+    scene: target(targetWidth, targetHeight),
+    scratch: target(targetWidth, targetHeight),
+    horizontal: target(blurWidth, blurHeight),
+    vertical: target(blurWidth, blurHeight),
+    backdrop: opaque ? void 0 : target(targetWidth, targetHeight)
+  }));
+}
+
+// packages/stillframe-glass/src/plugin/cache/layer-cache.ts
+function difference(before, after) {
+  if (!before) return "cold";
+  for (const key of ["grid", "source", "navigation", "layer", "dependencies"])
+    if (before[key] !== after[key]) return key;
+}
+function overlaps([x, y, w, h], [a, b, c, d]) {
+  return x < a + c && a < x + w && y < b + d && b < y + h;
+}
+var LayerPixelCache = class {
+  constructor(maxBytes2 = 4 * 1024 * 1024, maxEntries = 24, maxTileBytes = 1024 * 1024) {
+    this.maxBytes = maxBytes2;
+    this.maxEntries = maxEntries;
+    this.maxTileBytes = maxTileBytes;
+  }
+  maxBytes;
+  maxEntries;
+  maxTileBytes;
+  tiles = /* @__PURE__ */ new Map();
+  previous = [];
+  sequence = 0;
+  hits = 0;
+  misses = 0;
+  bypasses = 0;
+  evictions = 0;
+  bytes = 0;
+  reasons = {};
+  get stats() {
+    return {
+      hits: this.hits,
+      misses: this.misses,
+      bypasses: this.bypasses,
+      evictions: this.evictions,
+      entries: this.tiles.size,
+      bytes: this.bytes,
+      reasons: { ...this.reasons }
+    };
+  }
+  get inspectionTiles() {
+    const revisions = new Map(this.previous.map(({ id, revision }) => [id, revision]));
+    return Array.from(this.tiles, ([id, { tile, revision }]) => ({
+      id,
+      width: tile.width,
+      height: tile.height,
+      current: revisions.get(id) === revision
+    }));
+  }
+  /** Reuse a filter input only after overlapping writers settle, including their own inputs. */
+  backdropDependencies(index) {
+    const pass = this.previous[index];
+    return pass?.stableBackdrop ? pass.inputs.dependencies : void 0;
+  }
+  plan(device, frame2, source, navigation) {
+    const { passes, grid } = frame2;
+    const ids = new Set(passes.map(({ layer: layer2 }) => layer2.cacheId).filter(Boolean));
+    if (frame2.fullFrame || !ids.size) {
+      this.clear(device);
+      return;
     }
-    result.push(bounds);
+    for (const id of this.tiles.keys()) if (!ids.has(id)) this.remove(device, id);
+    const dimensions = JSON.stringify(grid);
+    const physical = (rect) => scissorRect(rect, grid.width, grid.height, grid.dpr);
+    const outputs = passes.map(({ output }) => physical(output));
+    const current = [];
+    const tickets = passes.map((pass, index) => {
+      const read = physical(pass.read ?? frame2.viewport);
+      const dependencies = [];
+      for (let i = 0; i < index; i++) {
+        if (overlaps(outputs[i], read)) dependencies.push(current[i].revision);
+      }
+      const inputs = {
+        source,
+        grid: dimensions,
+        navigation: pass.usesNavigation ? navigation : 0,
+        layer: JSON.stringify(pass.layer),
+        dependencies: dependencies.join(",")
+      };
+      const before = this.previous[index];
+      const reason = difference(before?.inputs, inputs);
+      const revision = reason ? ++this.sequence : before.revision;
+      const id = pass.layer.cacheId;
+      const stableBackdrop = !dependencies.length || before?.inputs.dependencies === inputs.dependencies;
+      current.push({ inputs, revision, id, stableBackdrop });
+      if (!id) return;
+      const area = outputs[index], bytes = area[2] * area[3] * 4;
+      if (!bytes || !this.maxEntries || bytes > Math.min(this.maxTileBytes, this.maxBytes)) {
+        this.bypasses++;
+        this.remove(device, id);
+        return;
+      }
+      return { id, revision, area, capture: !reason || before?.id !== id, reason };
+    });
+    this.previous = current;
+    return tickets;
   }
-  return result;
-}
+  restore(device, ticket, destination) {
+    const cached = this.tiles.get(ticket.id);
+    if (cached?.revision === ticket.revision) {
+      const [x, y, w, h] = ticket.area;
+      copyTargetRegion(device.gl, cached.tile, destination, [0, 0, w, h], x, y);
+      this.tiles.delete(ticket.id);
+      this.tiles.set(ticket.id, cached);
+      this.hits++;
+      return true;
+    }
+    const reason = ticket.reason ?? "uncached";
+    this.reasons[reason] = (this.reasons[reason] ?? 0) + 1;
+    this.misses++;
+    return false;
+  }
+  capture(device, ticket, source) {
+    if (!ticket.capture) return;
+    const [, , w, h] = ticket.area, bytes = w * h * 4;
+    let entry = this.tiles.get(ticket.id);
+    if (entry && (entry.tile.width !== w || entry.tile.height !== h)) {
+      this.remove(device, ticket.id);
+      entry = void 0;
+    }
+    if (!entry) {
+      while (this.tiles.size >= this.maxEntries || this.bytes + bytes > this.maxBytes) {
+        this.remove(device, this.tiles.keys().next().value);
+        this.evictions++;
+      }
+      try {
+        entry = { tile: device.target(w, h), revision: -1 };
+      } catch {
+        this.bypasses++;
+        return;
+      }
+      this.tiles.set(ticket.id, entry);
+      this.bytes += bytes;
+    }
+    try {
+      copyTargetRegion(device.gl, source, entry.tile, ticket.area);
+      entry.revision = ticket.revision;
+    } catch (error) {
+      this.remove(device, ticket.id);
+      throw error;
+    }
+  }
+  remove(device, id) {
+    const entry = this.tiles.get(id);
+    if (!entry) return;
+    this.tiles.delete(id);
+    this.bytes -= entry.tile.width * entry.tile.height * 4;
+    device.release(entry.tile);
+  }
+  clear(device) {
+    for (const id of this.tiles.keys()) this.remove(device, id);
+    this.previous = [];
+  }
+};
 
 // packages/stillframe-glass/src/renderer/SourceAtlas.ts
 var SourceAtlas = class {
@@ -865,20 +1635,9 @@ var SourceAtlas = class {
       tiles = regions.map((output) => {
         const x = Math.max(0, Math.floor(output.x * w / width) - 2);
         const y = Math.max(0, Math.floor(output.y * h / height) - 2);
-        const right = Math.min(
-          w,
-          Math.ceil((output.x + output.width) * w / width) + 2
-        );
-        const bottom = Math.min(
-          h,
-          Math.ceil((output.y + output.height) * h / height) + 2
-        );
-        const atlas = {
-          x: 0,
-          y: packedHeight,
-          width: right - x,
-          height: bottom - y
-        };
+        const right = Math.min(w, Math.ceil((output.x + output.width) * w / width) + 2);
+        const bottom = Math.min(h, Math.ceil((output.y + output.height) * h / height) + 2);
+        const atlas = { x: 0, y: packedHeight, width: right - x, height: bottom - y };
         packedWidth = Math.max(packedWidth, atlas.width);
         packedHeight += atlas.height;
         return {
@@ -900,15 +1659,9 @@ var SourceAtlas = class {
       height,
       w,
       h,
-      ...tiles.flatMap((t) => [
-        t.output.x,
-        t.output.y,
-        t.output.width,
-        t.output.height
-      ])
+      ...tiles.flatMap((t) => [t.output.x, t.output.y, t.output.width, t.output.height])
     ].join(":") : `full:${w}:${h}`;
-    if (!dirty && this.frame && this.input === input && this.key === key)
-      return this.frame;
+    if (!dirty && this.frame && this.input === input && this.key === key) return this.frame;
     this.key = key;
     this.input = input;
     if (tiles && drawable(input)) {
@@ -992,29 +1745,24 @@ var OpticalRenderer = class {
         d.gl.getParameter(d.gl.MAX_RENDERBUFFER_SIZE)
       );
       this.source = d.texture();
-      this.foregroundTexture = d.texture();
-      d.gl.texImage2D(
-        d.gl.TEXTURE_2D,
-        0,
-        d.gl.RGBA,
-        1,
-        1,
-        0,
-        d.gl.RGBA,
-        d.gl.UNSIGNED_BYTE,
-        new Uint8Array([0, 0, 0, 0])
-      );
+      this.foregroundTexture = d.texture("rgba");
       for (const [name, code] of Object.entries({
         copy,
         atlasCopy,
         blur,
         diffusion,
+        kawase,
         surface,
+        shapeMaskTile,
         mask,
         present,
         foreground
       }))
         this.programs[name] = d.compile(code);
+      this.surfaceScalars = surfaceScalarUniforms.map(({ field, uniform }) => ({
+        field,
+        location: d.uniform(this.programs.surface, uniform)
+      }));
     } catch (error) {
       d.dispose();
       throw error;
@@ -1025,198 +1773,184 @@ var OpticalRenderer = class {
   pixelRatio;
   options;
   device;
+  maskCache = new ShapeMaskCache();
+  backdropBlurCache = new BackdropBlurCache();
+  resultCache = new LayerPixelCache();
+  inspection;
+  setInspector(listener) {
+    this.inspection = listener;
+  }
+  reportFrame(startedAt, firstDraw, layers, usesNavigation = false) {
+    const tile = this.navigationDiffuse?.[1];
+    const epoch = this.navigationEpoch;
+    const nav = usesNavigation && tile && this.navigationContent === tile.texture ? tile : void 0;
+    this.inspection?.({
+      startedAt,
+      cpuMs: performance.now() - startedAt,
+      drawCalls: this.device.drawCalls - firstDraw,
+      dpr: this.dpr,
+      layers,
+      blurCache: this.kernels.stats,
+      shapeCache: this.maskCache.stats,
+      resultCache: this.resultCache.stats,
+      backdropBlurCache: this.backdropBlurCache.stats,
+      backdropBlurTile: this.backdropBlurCache.latestTile,
+      resultTiles: this.resultCache.inspectionTiles,
+      shapeTiles: this.maskCache.inspectionTiles,
+      navigationBlurTile: nav && {
+        key: String(epoch),
+        width: nav.width,
+        height: nav.height,
+        getFramebuffer: () => !this.disposed && this.navigationEpoch === epoch && this.navigationInputs && this.navigationDiffuse?.[1] === nav && this.navigationContent === nav.texture ? nav.framebuffer : void 0
+      }
+    });
+  }
   programs = {};
+  surfaceScalars;
   source;
   foregroundTexture;
   foregroundRevision = -1;
-  targets = [];
+  targets;
   focused;
   dpr = 1;
   uploaded = false;
   disposed = false;
   textureLimit = 4096;
   kernels = new DiffusionKernelCache();
-  navigationTextures;
+  navigationTextures = [];
   navigationDiffuse;
   navigationContent;
-  navigationRevision = -1;
+  navigationEpoch = 0;
+  navigationInputs;
   sourceAtlas = new SourceAtlas();
   sourceRevision = -1;
-  resize(width, height) {
-    const limit = this.textureLimit;
-    const compact = width * height <= 16e4 && Math.max(width, height) <= 960;
-    this.dpr = Math.min(
-      this.pixelRatio ?? (globalThis.devicePixelRatio || 1),
-      compact ? 2 : 1.5,
-      limit / Math.max(width, height)
-    );
-    const w = Math.max(1, Math.round(width * this.dpr)), h = Math.max(1, Math.round(height * this.dpr));
-    if (w === this.canvas.width && h === this.canvas.height && this.targets.length)
-      return;
-    this.targets.forEach((t) => this.device.release(t));
+  resize(grid) {
+    this.dpr = grid.dpr;
+    const targets = this.targets;
+    if (targets && this.canvas.width === grid.targetWidth && this.canvas.height === grid.targetHeight && targets.scene.width === grid.targetWidth && targets.scene.height === grid.targetHeight && targets.horizontal.width === grid.blurWidth && targets.horizontal.height === grid.blurHeight) return targets;
+    this.resultCache.clear(this.device);
+    this.backdropBlurCache.clear(this.device);
+    this.targets = void 0;
+    if (targets) {
+      for (const target of Object.values(targets)) if (target) this.device.release(target);
+    }
     if (this.focused) this.device.release(this.focused);
     this.focused = void 0;
-    this.targets = [];
-    this.canvas.width = w;
-    this.canvas.height = h;
-    const scale = compact ? this.dpr : Math.min(1, 960 / Math.max(width, height));
-    for (let i = 0; i < 2; i++) this.targets.push(this.device.target(w, h));
-    for (let i = 0; i < 2; i++)
-      this.targets.push(
-        this.device.target(
-          compact ? w : Math.max(1, Math.ceil(width * scale)),
-          compact ? h : Math.max(1, Math.ceil(height * scale))
-        )
-      );
-    this.targets.push(this.device.target(w, h));
+    const next = createWindowTargets(this.device, grid, this.opaque);
+    this.canvas.width = grid.targetWidth;
+    this.canvas.height = grid.targetHeight;
+    this.targets = next;
+    return next;
   }
   shape(program, l) {
-    const gl = this.device.gl, u = (key) => this.device.uniform(program, key), b = l.bounds;
-    gl.uniform4f(u("uBounds"), b.x, b.y, b.width, b.height);
-    gl.uniform1f(
-      u("uRadius"),
-      Math.max(0, Math.min(l.radius, b.width / 2, b.height / 2))
-    );
-    gl.uniform1f(u("uDpr"), this.dpr);
-  }
-  /** 中间模糊纹理可能降采样，裁剪必须按实际宽高换算。 */
-  limitPass(region, width, height, target) {
+    bindContour(this.device, program, l, this.dpr, this.maskCache.peek(l, this.dpr));
     const gl = this.device.gl;
-    if (!region || this.options.fullFrame) {
-      gl.disable(gl.SCISSOR_TEST);
-      return;
-    }
-    gl.enable(gl.SCISSOR_TEST);
-    gl.scissor(
-      ...targetScissor(region, width, height, target.width, target.height)
-    );
+    const uniform = (name) => this.device.uniform(program, name);
+    const shadow = l.outerShadow;
+    gl.uniform4f(uniform("uOuterShadow"), shadow?.[0] ?? 0, shadow?.[1] ?? 0, shadow?.[2] ?? 0, shadow?.[3] ?? 0);
+    gl.uniform1f(uniform("uShadowOpacity"), shadow ? l.tint[3] : -1);
+    const rim = l.rimLight;
+    gl.uniform2f(uniform("uRimLight"), rim?.[0] ?? 0, rim?.[1] ?? 0);
+    const glow = l.pressGlow;
+    gl.uniform4f(uniform("uPressGlow"), glow?.[0] ?? 0, glow?.[1] ?? 0, glow?.[2] ?? 0, 0);
+    const ramp = l.progressiveBlur && blurAxes[l.progressiveBlur];
+    this.device.gl.uniform2f(this.device.uniform(program, "uBlurRamp"), ramp?.[0] ?? 0, ramp?.[1] ?? 0);
+  }
+  prepareFrame(width, height, layers, pixelRatio = this.pixelRatio) {
+    const ratio = pixelRatio ?? (globalThis.devicePixelRatio || 1);
+    const grid = frameGrid(width, height, ratio, this.textureLimit);
+    const plan = planOpticalFrame(grid, layers, this.opaque, Boolean(this.options.fullFrame));
+    return {
+      hasVisibleLayers: plan.passes.length > 0,
+      needsNavigation: plan.needsNavigation,
+      samplingRegions: plan.samplingRegions,
+      draw: (input, updateSource = true, foreground2, navigation) => this.drawFrame(plan, input, updateSource, foreground2, navigation)
+    };
   }
   samplingRegions(width, height, layers) {
-    if (this.opaque || this.options.fullFrame) return void 0;
-    this.resize(width, height);
-    const [current, , horizontal, vertical] = this.targets;
-    return mergeRenderRegions(
-      layers.flatMap((value) => {
-        if (!layerOutputRegion(value, width, height, this.dpr)) return [];
-        const region = layerReadRegion(
-          value,
-          width,
-          height,
-          this.dpr,
-          horizontal.width,
-          vertical.height,
-          horizontal.width === current.width && vertical.height === current.height
-        );
-        return region ? [region] : [];
-      })
-    );
+    return this.prepareFrame(width, height, layers).samplingRegions;
   }
-  diffuseNavigation(frame) {
+  diffuseNavigation(frame2) {
     const d = this.device, gl = d.gl;
     const source = this.navigationTextures[1];
-    if (!frame.blur) return source;
-    const tileWidth = Math.ceil(frame.bounds.width);
-    const width = tileWidth * (frame.diffusionAtlas ? 2 : 1);
-    const height = Math.ceil(frame.bounds.height);
+    if (!frame2.blur) return source;
+    const tileWidth = Math.ceil(frame2.bounds.width);
+    const width = tileWidth * (frame2.diffusionAtlas ? 2 : 1);
+    const height = Math.ceil(frame2.bounds.height);
     if (this.navigationDiffuse?.[0].width !== width || this.navigationDiffuse[0].height !== height) {
       this.navigationDiffuse?.forEach((target) => d.release(target));
-      this.navigationDiffuse = [
-        d.target(width, height),
-        d.target(width, height)
-      ];
+      this.navigationDiffuse = void 0;
+      this.navigationDiffuse = allocateTargets(d, (target) => [target(width, height), target(width, height)]);
     }
     gl.disable(gl.SCISSOR_TEST);
     const program = this.programs.diffusion;
     for (const axis of [0, 1]) {
       const target = this.navigationDiffuse[axis];
-      d.use(
-        program,
-        target,
-        axis === 0 ? source : this.navigationDiffuse[0].texture
-      );
-      const scale = axis === 0 ? tileWidth / frame.bounds.width : height / frame.bounds.height;
-      const kernel = this.kernels.get(Math.min(8, frame.blur * scale));
+      d.use(program, target, axis === 0 ? source : this.navigationDiffuse[0].texture);
+      const scale = axis === 0 ? tileWidth / frame2.bounds.width : height / frame2.bounds.height;
+      const kernel = this.kernels.get(Math.min(8, frame2.blur * scale));
       gl.uniform1fv(d.uniform(program, "uWeights[0]"), kernel.weights);
       gl.uniform1fv(d.uniform(program, "uOffsets[0]"), kernel.offsets);
-      gl.uniform2f(
-        d.uniform(program, "uStep"),
-        axis === 0 ? 1 / width : 0,
-        axis === 1 ? 1 / height : 0
-      );
+      gl.uniform2f(d.uniform(program, "uStep"), axis === 0 ? 1 / width : 0, axis === 1 ? 1 / height : 0);
       d.draw();
     }
     return this.navigationDiffuse[1].texture;
   }
   render(width, height, input, layers, updateSource = true, foregroundFrame, navigationFrame) {
+    this.prepareFrame(width, height, layers).draw(input, updateSource, foregroundFrame, navigationFrame);
+  }
+  drawFrame(frame2, input, updateSource, foregroundFrame, navigationFrame) {
     if (this.disposed) throw new Error("Renderer disposed");
     const d = this.device, gl = d.gl;
-    if (gl.isContextLost()) throw new Error("Glass context lost");
+    if (gl.isContextLost()) {
+      this.resultCache.clear(d);
+      this.backdropBlurCache.clear(d);
+      throw new Error("Glass context lost");
+    }
+    const { grid, viewport, passes, outputs, samplingRegions } = frame2;
+    const { width, height } = grid;
     if (width <= 0 || height <= 0) return;
-    this.resize(width, height);
-    let [current, next] = this.targets;
-    const [, , horizontal, vertical] = this.targets;
-    const viewport = { x: 0, y: 0, width, height };
-    const outputs = layers.flatMap((value) => {
-      const region = layerOutputRegion(value, width, height, this.dpr);
-      return region ? [region] : [];
-    });
-    const fullCopy = this.opaque || this.options.fullFrame;
-    const reads = this.samplingRegions(width, height, layers) ?? [viewport];
+    const startedAt = this.inspection ? performance.now() : 0;
+    const firstDraw = this.device.drawCalls;
+    const targets = this.resize(grid);
+    let { scene: current, scratch: next } = targets;
+    const { horizontal, vertical, backdrop } = targets;
+    const reads = samplingRegions ?? [viewport];
+    const limitPass = (region, target) => {
+      if (frame2.fullFrame || !region) {
+        gl.disable(gl.SCISSOR_TEST);
+        return;
+      }
+      gl.enable(gl.SCISSOR_TEST);
+      gl.scissor(...targetScissor(region, width, height, target.width, target.height));
+    };
     const sourceFrame = this.sourceAtlas.prepare(
       input,
       width,
       height,
-      fullCopy ? void 0 : reads,
+      samplingRegions,
       updateSource || !this.uploaded,
       this.textureLimit
     );
-    if (navigationFrame && (updateSource || navigationFrame.revision !== this.navigationRevision)) {
-      this.navigationTextures ??= [d.texture(), d.texture()];
-      gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
-      gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
-      try {
-        for (const [index, source] of [
-          navigationFrame.base,
-          navigationFrame.content
-        ].entries()) {
+    const navigationKey = frame2.needsNavigation && navigationFrame ? JSON.stringify([navigationFrame.revision, navigationFrame.bounds, navigationFrame.blur, navigationFrame.diffusionAtlas]) : void 0;
+    if (navigationFrame && navigationKey && (updateSource || this.navigationInputs?.key !== navigationKey || this.navigationInputs.base !== navigationFrame.base || this.navigationInputs.content !== navigationFrame.content)) {
+      this.navigationInputs = void 0;
+      withImageUnpack(gl, () => {
+        for (const [index, source] of [navigationFrame.base, navigationFrame.content].entries()) {
           gl.activeTexture(gl.TEXTURE0 + 3 + index);
-          gl.bindTexture(gl.TEXTURE_2D, this.navigationTextures[index]);
-          gl.texImage2D(
-            gl.TEXTURE_2D,
-            0,
-            gl.RGBA,
-            gl.RGBA,
-            gl.UNSIGNED_BYTE,
-            source
-          );
+          const texture = this.navigationTextures[index] ??= d.texture();
+          gl.bindTexture(gl.TEXTURE_2D, texture);
+          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
         }
-        this.navigationContent = this.diffuseNavigation(navigationFrame);
-        this.navigationRevision = navigationFrame.revision;
-      } finally {
-        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
-        gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
-      }
+      });
+      this.navigationContent = this.diffuseNavigation(navigationFrame);
+      this.navigationInputs = { base: navigationFrame.base, content: navigationFrame.content, key: navigationKey };
+      this.navigationEpoch++;
     }
     if (sourceFrame.revision !== this.sourceRevision) {
-      gl.activeTexture(gl.TEXTURE0);
-      gl.bindTexture(gl.TEXTURE_2D, this.source);
-      gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
-      gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
-      try {
-        gl.texImage2D(
-          gl.TEXTURE_2D,
-          0,
-          gl.RGBA,
-          gl.RGBA,
-          gl.UNSIGNED_BYTE,
-          sourceFrame.source
-        );
-        this.sourceRevision = sourceFrame.revision;
-        this.uploaded = true;
-      } finally {
-        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
-        gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
-      }
+      uploadImageTexture(gl, gl.TEXTURE0, this.source, sourceFrame.source);
+      this.sourceRevision = sourceFrame.revision;
+      this.uploaded = true;
     }
     gl.disable(gl.BLEND);
     gl.disable(gl.SCISSOR_TEST);
@@ -1241,40 +1975,59 @@ var OpticalRenderer = class {
           t.width / atlas.width,
           t.height / atlas.height
         );
-        this.limitPass(tile.output, width, height, current);
+        limitPass(tile.output, current);
         d.draw();
       }
     } else {
       d.use(this.programs.copy, current, this.source);
       for (const region of reads) {
-        this.limitPass(region, width, height, current);
+        limitPass(region, current);
         d.draw();
       }
     }
+    if (backdrop && outputs.length) {
+      d.use(this.programs.copy, backdrop, current.texture);
+      gl.enable(gl.SCISSOR_TEST);
+      for (const region of outputs) {
+        gl.scissor(...scissorRect(region, width, height, this.dpr));
+        d.draw();
+      }
+    }
+    const tickets = this.resultCache.plan(d, frame2, this.sourceRevision, navigationFrame ? this.navigationEpoch : 0);
+    const blurTickets = this.backdropBlurCache.plan(d, frame2, this.sourceRevision, this.resultCache);
     let previousOutput;
-    for (const l of layers) {
-      const clip = intersect(l.clip ?? viewport, viewport);
-      const output = this.options.fullFrame ? clip : layerOutputRegion(l, width, height, this.dpr);
-      if (!output || l.bounds.width <= 0 || l.bounds.height <= 0) continue;
+    for (const [index, { layer: l, output, blur: blur2, focus, usesNavigation }] of passes.entries()) {
+      d.use(this.programs.copy, next, current.texture);
+      if (previousOutput && !frame2.fullFrame) {
+        gl.enable(gl.SCISSOR_TEST);
+        gl.scissor(...previousOutput);
+        d.draw();
+      } else {
+        for (const region of reads) {
+          limitPass(region, next);
+          d.draw();
+        }
+      }
+      this.maskCache.prepare(d, this.programs.shapeMaskTile, current.texture, l, this.dpr, this.textureLimit);
+      const outputScissor = scissorRect(output, width, height, this.dpr);
+      const ticket = tickets?.[index];
+      if (ticket && this.resultCache.restore(d, ticket, next)) {
+        [current, next] = [next, current];
+        previousOutput = outputScissor;
+        continue;
+      }
       gl.disable(gl.SCISSOR_TEST);
-      const samplePadding = layerSamplePadding(l);
-      const scaleX = horizontal.width / width, scaleY = vertical.height / height;
-      const texel = Math.max(1 / scaleX, 1 / scaleY);
       let diffuse = current.texture;
       let focused = current.texture;
-      if (l.volume > 0 && l.blur > 0.01) {
-        const target = this.focused ??= d.target(
-          horizontal.width,
-          horizontal.height
-        );
+      if (focus) {
+        const target = this.focused ??= d.target(horizontal.width, horizontal.height);
         const p2 = this.programs.diffusion;
         for (const [destination, texture, axis] of [
           [horizontal, current.texture, 0],
           [target, horizontal.texture, 1]
         ]) {
           d.use(p2, destination, texture);
-          const scale = axis === 0 ? horizontal.width / width : target.height / height;
-          const kernel = this.kernels.get(Math.min(8, 1.2 * scale));
+          const kernel = this.kernels.get(axis === 0 ? focus.sigmaX : focus.sigmaY);
           gl.uniform1fv(d.uniform(p2, "uWeights[0]"), kernel.weights);
           gl.uniform1fv(d.uniform(p2, "uOffsets[0]"), kernel.offsets);
           gl.uniform2f(
@@ -1282,135 +2035,80 @@ var OpticalRenderer = class {
             axis === 0 ? 1 / horizontal.width : 0,
             axis === 1 ? 1 / target.height : 0
           );
-          this.limitPass(
-            paddedRegion(
-              l.bounds,
-              samplePadding + 3.6 + 4 * texel,
-              width,
-              height
-            ),
-            width,
-            height,
-            destination
-          );
+          limitPass(focus.region, destination);
           d.draw();
         }
         focused = target.texture;
       }
-      if (l.blur > 0.01) {
-        const sigmaX = l.blur * this.dpr;
-        const sigmaY = l.blur * this.dpr;
-        const exact = l.clarity < 1 && horizontal.width === current.width && vertical.height === current.height && sigmaX <= 16 && sigmaY <= 16;
-        const plan = exact ? diffusionPlan(sigmaX, sigmaY) : void 0;
-        const blurProgram = exact ? this.programs.diffusion : this.programs.blur;
-        const xKernel = plan && this.kernels.get(plan.sigmaX);
-        const yKernel = plan && this.kernels.get(plan.sigmaY);
-        const passes = plan?.passes ?? 1;
-        const support = plan ? Math.max(
-          Math.ceil(3 * plan.sigmaX) / scaleX,
-          Math.ceil(3 * plan.sigmaY) / scaleY
-        ) : 3 * l.blur;
-        const blurRegion = paddedRegion(
-          l.bounds,
-          samplePadding + passes * support + (2 * passes + 1) * texel,
-          width,
-          height
-        );
-        for (let pass = 0; pass < (plan?.passes ?? 1); pass++) {
-          d.use(
-            blurProgram,
-            horizontal,
-            pass === 0 ? current.texture : vertical.texture
-          );
+      const blurTicket = blurTickets?.[index];
+      const lastBlurTarget = blur2?.offsets && blur2.offsets.length % 2 === 1 ? horizontal : vertical;
+      const reuseBlur = blurTicket && this.backdropBlurCache.restore(d, blurTicket, lastBlurTarget);
+      if (reuseBlur) {
+        diffuse = lastBlurTarget.texture;
+      } else if (blur2?.offsets) {
+        const program = this.programs.kawase;
+        for (const [i, step] of blur2.offsets.entries()) {
+          const target = i % 2 === 0 ? horizontal : vertical;
+          d.use(program, target, diffuse);
+          gl.uniform2f(d.uniform(program, "uStep"), step / width, step / height);
+          limitPass(blur2.region, target);
+          d.draw();
+          diffuse = target.texture;
+        }
+      } else if (blur2) {
+        const { kernel, passes: passes2, region } = blur2;
+        const blurProgram = kernel ? this.programs.diffusion : this.programs.blur;
+        const xKernel = kernel && this.kernels.get(kernel.sigmaX);
+        const yKernel = kernel && this.kernels.get(kernel.sigmaY);
+        for (let pass = 0; pass < passes2; pass++) {
+          d.use(blurProgram, horizontal, pass === 0 ? current.texture : vertical.texture);
           if (xKernel) {
-            gl.uniform1fv(
-              d.uniform(blurProgram, "uWeights[0]"),
-              xKernel.weights
-            );
-            gl.uniform1fv(
-              d.uniform(blurProgram, "uOffsets[0]"),
-              xKernel.offsets
-            );
+            gl.uniform1fv(d.uniform(blurProgram, "uWeights[0]"), xKernel.weights);
+            gl.uniform1fv(d.uniform(blurProgram, "uOffsets[0]"), xKernel.offsets);
           }
           gl.uniform2f(
             d.uniform(blurProgram, "uStep"),
-            exact ? 1 / horizontal.width : l.blur / width,
+            kernel ? 1 / horizontal.width : l.blur / width,
             0
           );
-          this.limitPass(blurRegion, width, height, horizontal);
+          limitPass(region, horizontal);
           d.draw();
           d.use(blurProgram, vertical, horizontal.texture);
           if (yKernel) {
-            gl.uniform1fv(
-              d.uniform(blurProgram, "uWeights[0]"),
-              yKernel.weights
-            );
-            gl.uniform1fv(
-              d.uniform(blurProgram, "uOffsets[0]"),
-              yKernel.offsets
-            );
+            gl.uniform1fv(d.uniform(blurProgram, "uWeights[0]"), yKernel.weights);
+            gl.uniform1fv(d.uniform(blurProgram, "uOffsets[0]"), yKernel.offsets);
           }
           gl.uniform2f(
             d.uniform(blurProgram, "uStep"),
             0,
-            exact ? 1 / vertical.height : l.blur / height
+            kernel ? 1 / vertical.height : l.blur / height
           );
-          this.limitPass(blurRegion, width, height, vertical);
+          limitPass(region, vertical);
           d.draw();
         }
         diffuse = vertical.texture;
       }
-      d.use(this.programs.copy, next, current.texture);
-      if (previousOutput && !this.options.fullFrame) {
-        gl.enable(gl.SCISSOR_TEST);
-        gl.scissor(...previousOutput);
-        d.draw();
-      } else {
-        for (const region of reads) {
-          this.limitPass(region, width, height, next);
-          d.draw();
-        }
-      }
-      const outputScissor = scissorRect(output, width, height, this.dpr);
       gl.enable(gl.SCISSOR_TEST);
       gl.scissor(...outputScissor);
+      if (blurTicket && !reuseBlur) this.backdropBlurCache.capture(d, blurTicket, lastBlurTarget);
       const p = this.programs.surface;
       d.use(p, next, current.texture);
       this.shape(p, l);
-      const separated = navigationFrame && l.navigationRefraction > 0.5 && l.backdropGap === void 0;
-      gl.uniform1f(
-        d.uniform(p, "uBackdropGap"),
-        l.backdropGap ?? l.bounds.height * navigationBackdropGap
-      );
-      gl.uniform1f(
-        d.uniform(p, "uNavigationRefraction"),
-        l.navigationRefraction
-      );
+      const separated = usesNavigation && navigationFrame;
+      gl.uniform1f(d.uniform(p, "uBackdropGap"), l.backdropGap ?? l.bounds.height * navigationBackdropGap);
       gl.uniform1f(d.uniform(p, "uNavigationContent"), separated ? 1 : 0);
       gl.uniform1f(
         d.uniform(p, "uNavigationAtlas"),
         separated && navigationFrame.diffusionAtlas ? 1 : 0
       );
-      if (separated && this.navigationTextures) {
-        for (const [index, name] of [
-          "uNavigationBase",
-          "uNavigationText"
-        ].entries()) {
-          gl.activeTexture(gl.TEXTURE0 + 3 + index);
-          gl.bindTexture(
-            gl.TEXTURE_2D,
-            index === 1 ? this.navigationContent : this.navigationTextures[0]
-          );
-          gl.uniform1i(d.uniform(p, name), 3 + index);
+      if (separated) {
+        for (const [index2, name] of ["uNavigationBase", "uNavigationText"].entries()) {
+          gl.activeTexture(gl.TEXTURE0 + 3 + index2);
+          gl.bindTexture(gl.TEXTURE_2D, index2 === 1 ? this.navigationContent : this.navigationTextures[0]);
+          gl.uniform1i(d.uniform(p, name), 3 + index2);
         }
         const b = navigationFrame.bounds;
-        gl.uniform4f(
-          d.uniform(p, "uNavigationBounds"),
-          b.x,
-          b.y,
-          b.width,
-          b.height
-        );
+        gl.uniform4f(d.uniform(p, "uNavigationBounds"), b.x, b.y, b.width, b.height);
       }
       gl.activeTexture(gl.TEXTURE1);
       gl.bindTexture(gl.TEXTURE_2D, diffuse);
@@ -1418,58 +2116,18 @@ var OpticalRenderer = class {
       gl.activeTexture(gl.TEXTURE2);
       gl.bindTexture(gl.TEXTURE_2D, focused);
       gl.uniform1i(d.uniform(p, "uFocused"), 2);
-      gl.uniform1f(d.uniform(p, "uVolume"), l.volume);
+      for (const { field, location } of this.surfaceScalars) gl.uniform1f(location, l[field]);
       gl.uniform4fv(d.uniform(p, "uTint"), l.tint);
       gl.uniform4fv(d.uniform(p, "uGlassTint"), l.glassTint);
-      gl.uniform4f(
-        d.uniform(p, "uLens"),
-        l.thickness,
-        l.bend,
-        l.saturation,
-        l.reflection
-      );
-      gl.uniform1f(d.uniform(p, "uDispersion"), l.dispersion);
-      gl.uniform1f(d.uniform(p, "uLegibility"), l.legibility);
-      gl.uniform1f(d.uniform(p, "uCurvature"), l.curvature);
-      gl.uniform1f(d.uniform(p, "uEdgeDepth"), l.edgeDepth);
-      gl.uniform1f(d.uniform(p, "uRelief"), l.relief);
-      gl.uniform1f(d.uniform(p, "uEnvironment"), l.environment);
-      gl.uniform1f(d.uniform(p, "uEdgeHighlight"), l.edgeHighlight);
-      gl.uniform1f(d.uniform(p, "uRimLens"), l.rimLens);
-      gl.uniform1f(d.uniform(p, "uColorize"), l.colorize);
-      gl.uniform1f(d.uniform(p, "uSelection"), l.selection);
-      gl.uniform1f(d.uniform(p, "uContextual"), l.contextual);
-      gl.uniform1f(d.uniform(p, "uClarity"), l.clarity);
-      gl.uniform1f(d.uniform(p, "uClearGlass"), l.clearGlass);
-      gl.uniform1f(d.uniform(p, "uAdaptiveReflection"), l.adaptiveReflection);
-      gl.uniform1f(d.uniform(p, "uBodyReflection"), l.bodyReflection);
-      gl.uniform1f(d.uniform(p, "uEdgeReturn"), l.edgeReturn);
-      gl.uniform1f(d.uniform(p, "uSelectionTone"), l.selectionTone);
+      gl.uniform4f(d.uniform(p, "uLens"), l.thickness, l.bend, l.saturation, l.reflection);
       d.draw();
+      if (ticket) this.resultCache.capture(d, ticket, next);
       [current, next] = [next, current];
       previousOutput = outputScissor;
     }
-    if (foregroundFrame) {
-      if (foregroundFrame.revision !== this.foregroundRevision) {
-        gl.activeTexture(gl.TEXTURE1);
-        gl.bindTexture(gl.TEXTURE_2D, this.foregroundTexture);
-        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
-        gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
-        try {
-          gl.texImage2D(
-            gl.TEXTURE_2D,
-            0,
-            gl.RGBA,
-            gl.RGBA,
-            gl.UNSIGNED_BYTE,
-            foregroundFrame.source
-          );
-          this.foregroundRevision = foregroundFrame.revision;
-        } finally {
-          gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
-          gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
-        }
-      }
+    if (foregroundFrame && foregroundFrame.revision !== this.foregroundRevision) {
+      uploadImageTexture(gl, gl.TEXTURE1, this.foregroundTexture, foregroundFrame.source);
+      this.foregroundRevision = foregroundFrame.revision;
     }
     if (shouldPrecomposeForeground(this.opaque, Boolean(foregroundFrame))) {
       gl.disable(gl.SCISSOR_TEST);
@@ -1483,22 +2141,20 @@ var OpticalRenderer = class {
       [current, next] = [next, current];
     }
     gl.disable(gl.SCISSOR_TEST);
-    if (this.opaque) {
+    if (!backdrop) {
       d.use(this.programs.copy, null, current.texture);
       d.draw();
     } else {
-      const coverage = this.targets[4];
+      const coverage = next;
       gl.bindFramebuffer(gl.FRAMEBUFFER, coverage.framebuffer);
       gl.viewport(0, 0, this.canvas.width, this.canvas.height);
       gl.clearColor(0, 0, 0, 0);
       gl.clear(gl.COLOR_BUFFER_BIT);
       gl.enable(gl.BLEND);
       gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-      for (const l of layers) {
-        const clip = this.options.fullFrame ? intersect(l.clip ?? viewport, viewport) : layerOutputRegion(l, width, height, this.dpr);
-        if (!clip) continue;
+      for (const { layer: l, output } of passes) {
         gl.enable(gl.SCISSOR_TEST);
-        gl.scissor(...scissorRect(clip, width, height, this.dpr));
+        gl.scissor(...scissorRect(output, width, height, this.dpr));
         d.use(this.programs.mask, coverage, current.texture);
         this.shape(this.programs.mask, l);
         d.draw();
@@ -1513,13 +2169,14 @@ var OpticalRenderer = class {
       gl.activeTexture(gl.TEXTURE2);
       gl.bindTexture(gl.TEXTURE_2D, this.foregroundTexture);
       gl.uniform1i(d.uniform(this.programs.present, "uForeground"), 2);
-      const fullPresent = this.options.fullFrame || foregroundFrame && !foregroundFrame.bounds;
-      const foregroundBounds = (foregroundFrame?.bounds ?? []).flatMap(
-        (bounds) => {
-          const region = paddedRegion(bounds, 1 / this.dpr, width, height);
-          return region ? [region] : [];
-        }
-      );
+      gl.activeTexture(gl.TEXTURE3);
+      gl.bindTexture(gl.TEXTURE_2D, backdrop.texture);
+      gl.uniform1i(d.uniform(this.programs.present, "uBackdrop"), 3);
+      const fullPresent = frame2.fullFrame || foregroundFrame && !foregroundFrame.bounds;
+      const foregroundBounds = (foregroundFrame?.bounds ?? []).flatMap((bounds) => {
+        const region = paddedRegion(bounds, 1 / this.dpr, width, height);
+        return region ? [region] : [];
+      });
       const regions = fullPresent ? [viewport] : mergeRenderRegions([...outputs, ...foregroundBounds]);
       for (const region of regions) {
         if (fullPresent) gl.disable(gl.SCISSOR_TEST);
@@ -1532,55 +2189,41 @@ var OpticalRenderer = class {
     }
     gl.disable(gl.SCISSOR_TEST);
     gl.disable(gl.BLEND);
+    if (this.inspection) this.reportFrame(startedAt, firstDraw, passes.map((pass) => pass.layer), frame2.needsNavigation && Boolean(navigationFrame));
+  }
+  clearOutput() {
+    const startedAt = this.inspection ? performance.now() : 0;
+    const firstDraw = this.device.drawCalls;
+    const gl = this.device.gl;
+    gl.disable(gl.SCISSOR_TEST);
+    clearTransparentOutput(gl, this.canvas.width, this.canvas.height);
+    this.sourceAtlas.dispose();
+    this.uploaded = false;
+    this.sourceRevision = this.foregroundRevision = -1;
+    this.navigationInputs = void 0;
+    this.resultCache.clear(this.device);
+    this.backdropBlurCache.clear(this.device);
+    if (this.inspection) this.reportFrame(startedAt, firstDraw, []);
   }
   dispose() {
     if (!this.disposed) {
       this.disposed = true;
+      this.inspection = void 0;
+      this.maskCache.clear(this.device);
+      this.resultCache.clear(this.device);
+      this.backdropBlurCache.clear(this.device);
+      this.navigationInputs = void 0;
       this.device.dispose();
-      this.targets = [];
+      this.targets = void 0;
       this.focused = void 0;
       this.navigationDiffuse = void 0;
       this.navigationContent = void 0;
+      this.navigationTextures = [];
       this.kernels.clear();
       this.sourceAtlas.dispose();
     }
   }
 };
-
-// packages/stillframe-glass/src/renderer/optical-types.ts
-function layer(bounds, options = {}) {
-  return {
-    bounds,
-    radius: Math.min(bounds.width, bounds.height) / 2,
-    blur: 2.5,
-    clarity: 1,
-    clearGlass: 0,
-    adaptiveReflection: 0,
-    bodyReflection: -1,
-    edgeReturn: 0,
-    volume: 0,
-    navigationRefraction: 0,
-    thickness: 9,
-    bend: 11,
-    tint: [1, 1, 1, 0.1],
-    glassTint: [0, 0, 0, 0],
-    saturation: 1.12,
-    reflection: 0.38,
-    edgeHighlight: 0,
-    rimLens: 0,
-    colorize: 0,
-    dispersion: 0.025,
-    legibility: 0,
-    curvature: 0,
-    edgeDepth: 0,
-    relief: 0,
-    environment: 0,
-    selection: 0,
-    contextual: 0,
-    selectionTone: 0,
-    ...options
-  };
-}
 
 // packages/stillframe-glass/src/shapes/navigation-optics.ts
 function navigationRay(depth, width, thickness, relief, gap, index = 1.46) {
@@ -1738,6 +2381,366 @@ function createDisplacementField(width, height, options = {}) {
   return { width: w, height: h, pixels, scale: reach * 2 };
 }
 
+// packages/stillframe-glass/src/motion/spring.ts
+var PRESS_SPRING = {
+  integration: "four-step",
+  stiffness: 340,
+  decay: 24 / 2,
+  frequency: Math.sqrt(340 - (24 / 2) ** 2),
+  maxDt: 1 / 30,
+  positionThreshold: 2e-4,
+  velocityThreshold: 2e-3
+};
+var navigationOmega = 2 * Math.PI / 0.28;
+var NAVIGATION_SPRING = {
+  integration: "analytic",
+  stiffness: navigationOmega ** 2,
+  decay: 0.84 * navigationOmega,
+  frequency: navigationOmega * Math.sqrt(1 - 0.84 ** 2),
+  maxDt: 0.064,
+  positionThreshold: 0.015,
+  velocityThreshold: 0.15
+};
+function createSpringTransition(model) {
+  return { model, dt: -1, xx: 1, xv: 0, vx: 0, vv: 1 };
+}
+function prepareSpringStep(transition, elapsed) {
+  const { model } = transition;
+  const dt = Math.min(model.maxDt, Math.max(0, elapsed));
+  if (transition.dt === dt) return;
+  transition.dt = dt;
+  if (model.integration === "four-step") {
+    const h = dt / 4;
+    const vv = 1 - 2 * model.decay * h;
+    const vx = -model.stiffness * h;
+    const xx = 1 + h * vx;
+    const xv = h * vv;
+    const xx2 = xx * xx + xv * vx;
+    const xv2 = xv * (xx + vv);
+    const vx2 = vx * (xx + vv);
+    const vv2 = vv * vv + vx * xv;
+    transition.xx = xx2 * xx2 + xv2 * vx2;
+    transition.xv = xv2 * (xx2 + vv2);
+    transition.vx = vx2 * (xx2 + vv2);
+    transition.vv = vv2 * vv2 + vx2 * xv2;
+    return;
+  }
+  const decay = Math.exp(-model.decay * dt);
+  const cosine = decay * Math.cos(model.frequency * dt);
+  const sine = decay * Math.sin(model.frequency * dt) / model.frequency;
+  transition.xx = cosine + model.decay * sine;
+  transition.xv = sine;
+  transition.vx = -model.stiffness * sine;
+  transition.vv = cosine - model.decay * sine;
+}
+function stepSpring(state, target, transition) {
+  if (transition.dt <= 0 || state.value === target && state.velocity === 0) return;
+  const offset = state.value - target;
+  const value = target + transition.xx * offset + transition.xv * state.velocity;
+  const velocity = transition.vx * offset + transition.vv * state.velocity;
+  const { model } = transition;
+  if (Math.abs(value - target) < model.positionThreshold && Math.abs(velocity) < model.velocityThreshold) {
+    state.value = target;
+    state.velocity = 0;
+  } else {
+    state.value = value;
+    state.velocity = velocity;
+  }
+}
+var pressTransition = createSpringTransition(PRESS_SPRING);
+function springStep(state, target, elapsed) {
+  const result = { value: state.value, velocity: state.velocity };
+  prepareSpringStep(pressTransition, elapsed);
+  stepSpring(result, target, pressTransition);
+  return result;
+}
+function criticalStep(value, velocity, target, dt, response, result = { value: 0, velocity: 0 }) {
+  if (dt === 0) {
+    result.value = value;
+    result.velocity = velocity;
+    return result;
+  }
+  const offset = value - target;
+  const change = (velocity + response * offset) * dt;
+  const decay = Math.exp(-response * dt);
+  result.value = target + (offset + change) * decay;
+  result.velocity = (velocity - response * change) * decay;
+  return result;
+}
+
+// packages/stillframe-glass/src/motion/frame-scheduler.ts
+var pending = /* @__PURE__ */ new Set();
+var batch = /* @__PURE__ */ new Set();
+var effects = /* @__PURE__ */ new Set();
+var delivering = /* @__PURE__ */ new Set();
+var frame = null;
+var flushing = false;
+function schedule() {
+  if (!flushing && frame === null && (pending.size || effects.size)) {
+    frame = requestAnimationFrame(flush);
+  }
+}
+function cancelIdleFrame() {
+  if (!pending.size && !effects.size && frame !== null) {
+    cancelAnimationFrame(frame);
+    frame = null;
+  }
+}
+function flush(time) {
+  frame = null;
+  flushing = true;
+  const next = batch;
+  batch = pending;
+  pending = next;
+  let errors;
+  try {
+    for (const task of batch) {
+      try {
+        task.moving = task.step(time);
+      } catch (error) {
+        batch.delete(task);
+        (errors ??= []).push(error);
+      }
+    }
+    for (const task of batch) {
+      try {
+        task.commit();
+        if (task.moving && batch.has(task)) pending.add(task);
+      } catch (error) {
+        (errors ??= []).push(error);
+      }
+    }
+    for (let round = 0; round < 2 && effects.size; round++) {
+      const nextEffects = delivering;
+      delivering = effects;
+      effects = nextEffects;
+      for (const effect of delivering) {
+        delivering.delete(effect);
+        try {
+          effect();
+        } catch (error) {
+          (errors ??= []).push(error);
+        }
+      }
+    }
+  } finally {
+    batch.clear();
+    flushing = false;
+    schedule();
+  }
+  if (errors?.length === 1) throw errors[0];
+  if (errors) throw new AggregateError(errors, "Motion frame failed");
+}
+function createMotionDriver(step, commit) {
+  const task = { step, commit, moving: false };
+  let disposed = false;
+  function cancel() {
+    batch.delete(task);
+    pending.delete(task);
+    cancelIdleFrame();
+  }
+  function wake() {
+    if (disposed) return;
+    pending.add(task);
+    schedule();
+  }
+  return {
+    wake,
+    cancel,
+    dispose() {
+      disposed = true;
+      cancel();
+    }
+  };
+}
+function notifyAfterMotionCommit(effect) {
+  if (flushing) {
+    if (!delivering.has(effect)) effects.add(effect);
+  } else {
+    if (effects.delete(effect)) cancelIdleFrame();
+    effect();
+  }
+}
+
+// packages/stillframe-glass/src/motion/velocity-tracker.ts
+var clamp = (value, min, max) => Math.max(min, Math.min(max, value));
+function sliderGlideTarget(distance, elapsedMs, width) {
+  const dt = clamp(elapsedMs / 1e3, 1 / 240, 0.08);
+  const fractionPerSecond = distance / Math.max(40, width) / dt;
+  return clamp(fractionPerSecond / 3.2, -1, 1);
+}
+
+// packages/stillframe-glass/src/plugin/presets/preset.ts
+var format = "stillframe-glass-material";
+var version = 1;
+var maxPresetBytes = 16 * 1024;
+var scalarLimits = {
+  blur: 32,
+  clarity: 1,
+  bend: 28,
+  saturation: 2,
+  reflection: 1,
+  radius: 80
+};
+var optionalScalarLimits = { insetShadowBlur: 64, strokeWidth: 32 };
+var colorKeys = ["tint", "strokeColor", "insetShadowColor"];
+var keys = /* @__PURE__ */ new Set([
+  ...Object.keys(scalarLimits),
+  ...Object.keys(optionalScalarLimits),
+  ...colorKeys,
+  "insetShadowOffset",
+  "cornerProfile",
+  "blurAlgorithm"
+]);
+function record(value) {
+  return value !== null && typeof value === "object" && Object.getPrototypeOf(value) === Object.prototype;
+}
+function bounded(value, min, max) {
+  return typeof value === "number" && Number.isFinite(value) && value >= min && value <= max;
+}
+function vector(value, length, min, max) {
+  return Array.isArray(value) && value.length === length && Array.from(value).every((channel) => bounded(channel, min, max));
+}
+function validateMaterial(value) {
+  if (!record(value)) throw new Error("\u7F3A\u5C11\u6709\u6548\u7684\u6750\u8D28\u6570\u636E");
+  for (const key of Object.keys(value)) {
+    if (!keys.has(key)) throw new Error("\u5305\u542B\u672A\u77E5\u7684\u6750\u8D28\u5B57\u6BB5");
+  }
+  for (const [key, max] of Object.entries(scalarLimits)) {
+    if (!Object.hasOwn(value, key) || !bounded(value[key], 0, max)) throw new Error(`${key} \u8D85\u51FA\u8303\u56F4`);
+  }
+  for (const [key, max] of Object.entries(optionalScalarLimits)) {
+    if (value[key] !== void 0 && !bounded(value[key], 0, max)) throw new Error(`${key} \u8D85\u51FA\u8303\u56F4`);
+  }
+  for (const key of colorKeys) {
+    if ((key === "tint" || value[key] !== void 0) && !vector(value[key], 4, 0, 1))
+      throw new Error(`${key} \u9700\u8981\u56DB\u4E2A 0 \u5230 1 \u7684\u6570\u503C`);
+  }
+  if (value.insetShadowOffset !== void 0 && !vector(value.insetShadowOffset, 2, -64, 64))
+    throw new Error("insetShadowOffset \u9700\u8981\u4E24\u4E2A \u221264 \u5230 64 \u7684\u6570\u503C");
+  if (value.cornerProfile !== "continuous" && value.cornerProfile !== "circular")
+    throw new Error("\u672A\u77E5\u7684\u5706\u89D2\u7C7B\u578B");
+  if (value.blurAlgorithm !== "gaussian" && value.blurAlgorithm !== "kawase")
+    throw new Error("\u672A\u77E5\u7684\u6A21\u7CCA\u7B97\u6CD5");
+}
+function parseGlassMaterialPreset(source) {
+  if (source.length > maxPresetBytes) throw new Error("\u9884\u8BBE\u6587\u4EF6\u8D85\u8FC7 16 KB");
+  let document2;
+  try {
+    document2 = JSON.parse(source.replace(/^\uFEFF/, ""));
+  } catch {
+    throw new Error("JSON \u683C\u5F0F\u65E0\u6548");
+  }
+  if (!record(document2) || document2.format !== format || document2.version !== version || Object.keys(document2).length !== 3) throw new Error("\u9700\u8981 Stillframe \u73BB\u7483\u6750\u8D28\u9884\u8BBE\uFF08v1\uFF09");
+  validateMaterial(document2.material);
+  return document2.material;
+}
+function serializeGlassMaterialPreset(material) {
+  validateMaterial(material);
+  return JSON.stringify({ format, version, material }, null, 2) + "\n";
+}
+
+// packages/stillframe-glass/src/plugin/presets/tools.ts
+function mountPresetTools(root, get, apply) {
+  const doc = root.ownerDocument;
+  const tools = doc.createElement("div");
+  tools.className = "glass-preset-tools";
+  tools.innerHTML = `
+    <div class="glass-preset-actions">
+      <button type="button" data-import-preset>\u5BFC\u5165\u6750\u8D28 JSON</button>
+      <button type="button" data-export-preset>\u5BFC\u51FA\u6750\u8D28 JSON</button>
+    </div>
+    <details>
+      <summary>\u590D\u5236\u6216\u7C98\u8D34\u6750\u8D28 JSON</summary>
+      <label>\u6750\u8D28 JSON<textarea data-preset-json rows="3"></textarea></label>
+      <div class="glass-preset-actions">
+        <button type="button" data-copy-preset>\u590D\u5236\u5F53\u524D\u9884\u8BBE</button>
+        <button type="button" data-apply-json>\u5E94\u7528\u7C98\u8D34\u7684\u9884\u8BBE</button>
+      </div>
+    </details>
+    <input type="file" accept="application/json,.json" hidden>
+    <div role="status" class="glass-preset-status"></div>`;
+  root.append(tools);
+  const importButton = tools.querySelector("[data-import-preset]");
+  const exportButton = tools.querySelector("[data-export-preset]");
+  const input = tools.querySelector("input");
+  const status = tools.querySelector('[role="status"]');
+  const textarea = tools.querySelector("textarea");
+  const copy2 = tools.querySelector("[data-copy-preset]");
+  const paste = tools.querySelector("[data-apply-json]");
+  let importVersion = 0;
+  let disposed = false;
+  paste.onclick = () => {
+    importVersion++;
+    try {
+      apply(parseGlassMaterialPreset(textarea.value));
+      status.textContent = "\u5DF2\u5E94\u7528\u6750\u8D28\u9884\u8BBE";
+    } catch (error) {
+      status.textContent = error instanceof Error ? `\u65E0\u6CD5\u5BFC\u5165 \xB7 ${error.message}` : "\u65E0\u6CD5\u5BFC\u5165\u6750\u8D28\u9884\u8BBE";
+    }
+  };
+  copy2.onclick = async () => {
+    try {
+      textarea.value = serializeGlassMaterialPreset(get());
+    } catch {
+      status.textContent = "\u65E0\u6CD5\u751F\u6210\u6750\u8D28\u9884\u8BBE";
+      return;
+    }
+    try {
+      await doc.defaultView.navigator.clipboard.writeText(textarea.value);
+      if (!disposed) status.textContent = "\u5DF2\u590D\u5236\u6750\u8D28\u9884\u8BBE";
+    } catch {
+      if (disposed) return;
+      textarea.select();
+      status.textContent = "\u9884\u8BBE\u5DF2\u9009\u4E2D\uFF0C\u53EF\u624B\u52A8\u590D\u5236";
+    }
+  };
+  importButton.onclick = () => input.click();
+  input.onchange = async () => {
+    const file = input.files?.[0];
+    input.value = "";
+    if (!file) return;
+    const request = ++importVersion;
+    try {
+      if (file.size > maxPresetBytes) throw new Error("\u9884\u8BBE\u6587\u4EF6\u8D85\u8FC7 16 KB");
+      status.textContent = "\u6B63\u5728\u8BFB\u53D6\u6750\u8D28\u9884\u8BBE";
+      const source = await file.text();
+      if (request !== importVersion) return;
+      apply(parseGlassMaterialPreset(source));
+      status.textContent = "\u5DF2\u5BFC\u5165\u6750\u8D28\u9884\u8BBE";
+    } catch (error) {
+      if (request === importVersion)
+        status.textContent = error instanceof Error ? `\u65E0\u6CD5\u5BFC\u5165 \xB7 ${error.message}` : "\u65E0\u6CD5\u5BFC\u5165\u6750\u8D28\u9884\u8BBE";
+    }
+  };
+  exportButton.onclick = () => {
+    try {
+      const json = serializeGlassMaterialPreset(get());
+      const url = URL.createObjectURL(new Blob([json], { type: "application/json" }));
+      const download = doc.createElement("a");
+      download.href = url;
+      download.download = "stillframe-glass-material.json";
+      download.hidden = true;
+      try {
+        doc.body.append(download);
+        download.click();
+      } finally {
+        download.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 0);
+      }
+      status.textContent = "\u5DF2\u5BFC\u51FA\u6750\u8D28\u9884\u8BBE";
+    } catch {
+      status.textContent = "\u65E0\u6CD5\u5BFC\u51FA\u6750\u8D28\u9884\u8BBE";
+    }
+  };
+  return () => {
+    disposed = true;
+    importVersion++;
+    input.onchange = importButton.onclick = exportButton.onclick = copy2.onclick = paste.onclick = null;
+    tools.remove();
+  };
+}
+
 // packages/stillframe-glass/src/catalog/control-transmission.ts
 var CONTROL_REFLECTION = 0.36;
 var controlTint = (absorption) => [
@@ -1797,14 +2800,28 @@ function navigationSelectionLayer(bounds, selectionTone) {
   });
 }
 export {
+  NAVIGATION_SPRING,
   OpticalRenderer,
+  PRESS_SPRING,
   createDisplacementField,
+  createMotionDriver,
+  createSpringTransition,
+  criticalStep,
   curvedLensProfile,
   glassDispersion,
   layer,
+  mountPresetTools,
   navigationBackdropGap,
   navigationRay,
   navigationSelectionLayer,
-  navigationTrackLayer
+  navigationTrackLayer,
+  notifyAfterMotionCommit,
+  parseGlassMaterialPreset,
+  prepareSpringStep,
+  progressiveBlurLayer,
+  serializeGlassMaterialPreset,
+  sliderGlideTarget,
+  springStep,
+  stepSpring
 };
 //# sourceMappingURL=index.js.map

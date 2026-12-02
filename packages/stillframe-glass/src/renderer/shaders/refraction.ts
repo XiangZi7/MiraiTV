@@ -1,8 +1,8 @@
 /** 背面到文字虚拟平面的距离，以导航高度为单位。 */
-export const navigationBackdropGap = 0.38
+export const navigationBackdropGap = 0.38;
 
 // nF - nC = (nd - 1) / Vd，参考折射率 1.46，虚拟玻璃阿贝数 32。
-export const glassDispersion = 0.46 / 32
+export const glassDispersion = 0.46 / 32;
 
 export function curvedLensProfile(height: number) {
   return {
@@ -12,7 +12,7 @@ export function curvedLensProfile(height: number) {
     thickness: height / 9,
     bend: 0,
     curvature: 1,
-  }
+  };
 }
 
 export const refractionProfile = `
@@ -59,4 +59,4 @@ vec3 shoulderRay(float depth,float width,float base,float relief){
   float derivative=slope*tangent+z*(1.+tangent*tangent)*dd;
   return vec3(z*tangent,slope,1.+derivative);
 }
-`
+`;

@@ -1,0 +1,4 @@
+import type { Rect } from "../../shapes/rect.js";
+export declare function rotatedBounds(bounds: Rect, radians?: number): Rect;
+export declare function scaledBounds(bounds: Rect, scale: number, dx?: number, dy?: number): Rect;
+export declare const shapeTransformGLSL = "\nuniform vec2 uShapeRotation; // cos and sin of the clockwise angle\nvec2 localDirection(vec2 direction) {\n  return vec2(dot(direction, uShapeRotation), dot(direction, vec2(-uShapeRotation.y, uShapeRotation.x)));\n}\nvec2 worldDirection(vec2 direction) {\n  return vec2(dot(direction, vec2(uShapeRotation.x, -uShapeRotation.y)), dot(direction, uShapeRotation.yx));\n}\nvec2 screenPoint(){return vec2(gl_FragCoord.x,uResolution.y-gl_FragCoord.y)/uDpr;}\nvec2 point(){\n  if(uShapeRotation.x==1. && uShapeRotation.y==0.)return screenPoint();\n  vec2 center=uBounds.xy+.5*uBounds.zw;\n  return center+localDirection(screenPoint()-center);\n}\n";
